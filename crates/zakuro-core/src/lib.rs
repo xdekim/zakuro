@@ -23,7 +23,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use zakuro_common::memory_map::*;
 use zakuro_common::ConsoleModel;
-use zakuro_cpu::{Cpu, Exit};
+pub use zakuro_cpu::{Bus, Cpu};
+use zakuro_cpu::Exit;
 use zakuro_fs::Title;
 use zakuro_gpu::{Gpu, GpuMemory, Renderer, SoftwareRenderer};
 
@@ -140,6 +141,16 @@ struct Pacing {
     shown: u64,
 }
 
+/// svcs a game's code was patched w/ to call the host, numbers from GUEST_HOOKS up that no console has
+/// (like DekUI's for Majora's Mask 3D), each runs the instruction it took the place of itself
+pub trait GuestHooks: Send {
+    /// runs hook number's work, false when it isn't one of these hooks'
+    fn svc(&mut self, number: u32, cpu: &mut Cpu, memory: &mut Memory) -> bool;
+}
+
+/// the first svc number a GuestHooks may take
+pub const GUEST_HOOKS: u32 = 0x00FF_FF00;
+
 pub struct System {
     pub cpu: Cpu,
     pub memory: Memory,
@@ -159,6 +170,8 @@ pub struct System {
     /// everything the title wrote w/ svcOutputDebugString
     pub debug_output: String,
     pub unimplemented_svcs: BTreeSet<u32>,
+    /// the host's own svcs a patched game calls, see GuestHooks
+    pub guest_hooks: Option<Box<dyn GuestHooks>>,
     pub services_seen: BTreeSet<String>,
     pub lcd_force_black: bool,
     /// the scaled picture each screen had at the last present, it goes up at the next once the GPU had a frame to draw it
@@ -262,6 +275,7 @@ impl System {
             broke: false,
             debug_output: String::new(),
             unimplemented_svcs: BTreeSet::new(),
+            guest_hooks: None,
             services_seen: BTreeSet::new(),
             lcd_force_black: false,
             showing: [None, None, None],

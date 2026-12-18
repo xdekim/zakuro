@@ -9,6 +9,7 @@ mod gui;
 mod input;
 mod library;
 mod menus;
+mod mm3d_menus;
 mod microphone;
 mod present;
 mod pro_controller;
@@ -98,6 +99,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         gamepads: gamepad::Gamepads::new(settings.pad.clone()),
         menu_mode: false,
         menu_follower: touch_controls::MenuFollower::default(),
+        menus_on_top: None,
         scale: options.scale.unwrap_or(settings.scale).max(1),
         layout: settings.layout,
         orientation: settings.orientation,
@@ -153,7 +155,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         app.start();
         if let Some(game) = &mut app.game {
             let watch = app.gamepads.touch_controls().and_then(|touch| touch.auto_menu);
-            run_headless(&mut game.system, frames, game.replay.as_mut(), watch);
+            let on_top = app.menus_on_top.clone();
+            run_headless(&mut game.system, frames, game.replay.as_mut(), watch, on_top);
             if let Some(file) = app.options.state_save.clone() {
                 // written beside it first, so a state cut short never replaces a whole one
                 let partial = PathBuf::from(format!("{file}.new"));
@@ -323,12 +326,38 @@ fn paint_test_pattern(config: Config) -> System {
     system
 }
 
+/// saves both screens as the GPU showing them has them, as top-<frame>.png and bottom-<frame>.png
+fn save_shots(system: &mut System, frame: u64) {
+    let dir = std::env::var_os("ZAKURO_SHOT_DIR").map(PathBuf::from).unwrap_or_default();
+    for (screen, name) in [(zakuro_common::Screen::Top, "top"), (zakuro_common::Screen::Bottom, "bottom")] {
+        // the GPU's own picture when it has one, otherwise the one read back at its scale
+        let (pixels, width, height) = system.upright_screen(screen, false).unwrap_or_else(|| system.read_screen_scaled(screen));
+        let path = dir.join(format!("{name}-{frame}.png"));
+        match image::RgbaImage::from_raw(width, height, pixels.to_vec()) {
+            Some(picture) => {
+                if let Err(error) = picture.save(&path) {
+                    log::warn!("could not save {}, {error}", path.display());
+                }
+            }
+            None => log::warn!("frame {frame}: the {name} screen's picture isn't {width} by {height}"),
+        }
+    }
+}
+
 /// runs frames w/o a window, a recording's inputs played back and the game's menus told in the log as they change
-fn run_headless(system: &mut System, frames: u64, mut replay: Option<&mut zakuro_core::replay::Replay>, watch: Option<touch_controls::MenuWatch>) {
+fn run_headless(
+    system: &mut System,
+    frames: u64,
+    mut replay: Option<&mut zakuro_core::replay::Replay>,
+    watch: Option<touch_controls::MenuWatch>,
+    on_top: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) {
     let start = Instant::now();
     let mut outcome = FrameOutcome::Completed;
     let mut ran = 0;
     let mut follower = touch_controls::MenuFollower::default();
+    // ZAKURO_SHOTS=frame,frame,... saves both screens at those frames into ZAKURO_SHOT_DIR (or here)
+    let shots: Vec<u64> = std::env::var("ZAKURO_SHOTS").unwrap_or_default().split(',').filter_map(|frame| frame.trim().parse().ok()).collect();
     for frame in 0..frames {
         if let Some(replay) = replay.as_deref_mut() {
             system.set_input(replay.input(frame));
@@ -340,8 +369,12 @@ fn run_headless(system: &mut System, frames: u64, mut replay: Option<&mut zakuro
         if took.as_millis() >= 20 {
             log::info!("frame {frame} took {:.1} ms", took.as_secs_f64() * 1000.0);
         }
+        if shots.contains(&frame) {
+            save_shots(system, frame);
+        }
         if let Some(watch) = watch {
-            if let Some(menu) = follower.update(watch.in_menu(|address| system.memory.peek32(address))) {
+            let up = on_top.as_ref().is_some_and(|shown| shown.load(std::sync::atomic::Ordering::Relaxed));
+            if let Some(menu) = follower.update(watch.in_menu(|address| system.memory.peek32(address)) && !up) {
                 log::info!("frame {frame}: the game's {}", if menu { "in a menu" } else { "playing" });
             }
         }
@@ -439,6 +472,8 @@ struct App {
     menu_mode: bool,
     /// follows the game's menus for touch controls that switch the screens on their own
     menu_follower: touch_controls::MenuFollower,
+    /// set while the game draws its bottom screen's menu on the top one (see mm3d_menus), which needs no bottom screen
+    menus_on_top: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     audio: Option<audio::Audio>,
     /// the window's size, times the console's
     scale: u32,
@@ -729,7 +764,17 @@ impl App {
         self.gamepads.set_touch_controls(controls);
         self.menu_mode = false;
         self.menu_follower = touch_controls::MenuFollower::default();
+        self.menus_on_top = None;
         let started = self.start_game(path);
+        // Majora's Mask 3D patched for its menus on the top screen gets the hooks the patch calls
+        if let Some(game) = self.game.as_mut().filter(|_| started.is_ok()) {
+            if mm3d_menus::patched(&mut game.system.memory) {
+                log::info!("mm3d: the code calls the menu hooks");
+                let menus = mm3d_menus::Menus::default();
+                self.menus_on_top = Some(menus.shown.clone());
+                game.system.guest_hooks = Some(Box::new(menus));
+            }
+        }
         if started.is_err() {
             self.active = self.settings.clone();
         }
@@ -1513,7 +1558,8 @@ impl App {
         }
         game.count_frame();
         let watch = self.gamepads.touch_controls().and_then(|touch| touch.auto_menu).filter(|_| ours);
-        let menu = watch.map(|watch| watch.in_menu(|address| game.system.memory.peek32(address)));
+        let on_top = self.menus_on_top.as_ref().is_some_and(|shown| shown.load(std::sync::atomic::Ordering::Relaxed));
+        let menu = watch.map(|watch| watch.in_menu(|address| game.system.memory.peek32(address)) && !on_top);
         let sound = game.system.take_audio();
         // fast forward plays no sound, there's too much of it too soon
         if let (Some(audio), false) = (&self.audio, self.fast_forwarding) {

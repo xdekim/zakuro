@@ -102,6 +102,13 @@ pub fn dispatch(system: &mut System, number: u32) {
         0x54..=0x56 => {
             system.cpu.regs[0] = 0;
         }
+        number if number >= crate::GUEST_HOOKS && system.guest_hooks.is_some() => {
+            let mut hooks = system.guest_hooks.take().expect("checked");
+            if !hooks.svc(number, &mut system.cpu, &mut system.memory) {
+                log::warn!("no guest hook 0x{number:06X} at 0x{:08X}", system.cpu.current_pc());
+            }
+            system.guest_hooks = Some(hooks);
+        }
         _ => {
             log::warn!(
                 "unimplemented svc 0x{number:02X} at 0x{:08X} (r0={:08X} r1={:08X} r2={:08X} r3={:08X})",
