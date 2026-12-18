@@ -89,6 +89,7 @@ pub fn dispatch(system: &mut System, number: u32) {
         0x2B => get_process_info(system),
         0x2D => connect_to_port(system),
         0x32 => send_sync_request(system),
+        0x33 => open_process(system),
         0x35 => get_process_id(system),
         0x37 => get_thread_id(system),
         0x38 => get_resource_limit(system),
@@ -96,6 +97,7 @@ pub fn dispatch(system: &mut System, number: u32) {
         0x3A => get_resource_limit_current_values(system),
         0x3C => svc_break(system),
         0x3D => output_debug_string(system),
+        0x70 => control_process_memory(system),
         // cache maintenance
         0x54..=0x56 => {
             system.cpu.regs[0] = 0;
@@ -1019,6 +1021,33 @@ fn get_process_info(system: &mut System) {
     system.cpu.regs[2] = (value >> 32) as u32;
 }
 
+/// svcOpenProcess, r1 = process id; there's only the game's own process, so it gets the handle to itself
+/// (patches like Project Restoration open their own process to change its code's permissions)
+fn open_process(system: &mut System) {
+    let id = system.cpu.regs[1];
+    if id != system.kernel.process_id {
+        log::warn!("svcOpenProcess of process {id}, there's only the game's own");
+    }
+    system.cpu.regs[0] = 0;
+    system.cpu.regs[1] = CURRENT_PROCESS;
+}
+
+/// svcControlProcessMemory, r0 = process, r1 = addr0, r2 = addr1, r3 = size, r4 = operation, r5 = permissions
+/// the game's own process is the only one, so it's svcControlMemory w/ the registers moved over
+fn control_process_memory(system: &mut System) {
+    let operation = system.cpu.regs[4];
+    log::info!(
+        "svcControlProcessMemory op 0x{operation:X} 0x{:08X} 0x{:08X} size 0x{:X} permissions {:X}",
+        system.cpu.regs[1],
+        system.cpu.regs[2],
+        system.cpu.regs[3],
+        system.cpu.regs[5]
+    );
+    system.cpu.regs[0] = operation;
+    system.cpu.regs[4] = system.cpu.regs[5];
+    control_memory(system);
+}
+
 fn get_process_id(system: &mut System) {
     let handle = system.cpu.regs[1];
     let _ = handle;
@@ -1143,8 +1172,6 @@ impl super::Kernel {
 /// addr a thread returns to when its entry point falls off the end
 pub const THREAD_EXIT_ADDRESS: VAddr = THREAD_EXIT_MAGIC;
 
-/// unused placeholder keeping CURRENT_PROCESS referenced till process handles get wired up
-pub const _CURRENT_PROCESS: u32 = CURRENT_PROCESS;
 
 #[cfg(test)]
 mod tests {
