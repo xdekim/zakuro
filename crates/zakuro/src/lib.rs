@@ -333,7 +333,13 @@ fn run_headless(system: &mut System, frames: u64, mut replay: Option<&mut zakuro
         if let Some(replay) = replay.as_deref_mut() {
             system.set_input(replay.input(frame));
         }
+        let took = Instant::now();
         outcome = system.run_frame();
+        // a frame that alone takes longer than a frame and then some is a stutter when playing
+        let took = took.elapsed();
+        if took.as_millis() >= 20 {
+            log::info!("frame {frame} took {:.1} ms", took.as_secs_f64() * 1000.0);
+        }
         if let Some(watch) = watch {
             if let Some(menu) = follower.update(watch.in_menu(|address| system.memory.peek32(address))) {
                 log::info!("frame {frame}: the game's {}", if menu { "in a menu" } else { "playing" });
