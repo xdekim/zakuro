@@ -15,6 +15,7 @@ mod pro_controller;
 mod recompile;
 mod report;
 mod settings;
+mod touch_controls;
 mod zig;
 
 use std::path::{Path, PathBuf};
@@ -95,6 +96,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
     let mut app = App {
         keyboard: Keyboard::new(settings.keys.clone()),
         gamepads: gamepad::Gamepads::new(settings.pad.clone()),
+        menu_mode: false,
+        menu_follower: touch_controls::MenuFollower::default(),
         scale: options.scale.unwrap_or(settings.scale).max(1),
         layout: settings.layout,
         orientation: settings.orientation,
@@ -149,7 +152,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
     if let Some(frames) = app.options.headless {
         app.start();
         if let Some(game) = &mut app.game {
-            run_headless(&mut game.system, frames);
+            let watch = app.gamepads.touch_controls().and_then(|touch| touch.auto_menu);
+            run_headless(&mut game.system, frames, game.replay.as_mut(), watch);
             if let Some(file) = app.options.state_save.clone() {
                 // written beside it first, so a state cut short never replaces a whole one
                 let partial = PathBuf::from(format!("{file}.new"));
@@ -319,12 +323,22 @@ fn paint_test_pattern(config: Config) -> System {
     system
 }
 
-fn run_headless(system: &mut System, frames: u64) {
+/// runs frames w/o a window, a recording's inputs played back and the game's menus told in the log as they change
+fn run_headless(system: &mut System, frames: u64, mut replay: Option<&mut zakuro_core::replay::Replay>, watch: Option<touch_controls::MenuWatch>) {
     let start = Instant::now();
     let mut outcome = FrameOutcome::Completed;
     let mut ran = 0;
-    for _ in 0..frames {
+    let mut follower = touch_controls::MenuFollower::default();
+    for frame in 0..frames {
+        if let Some(replay) = replay.as_deref_mut() {
+            system.set_input(replay.input(frame));
+        }
         outcome = system.run_frame();
+        if let Some(watch) = watch {
+            if let Some(menu) = follower.update(watch.in_menu(|address| system.memory.peek32(address))) {
+                log::info!("frame {frame}: the game's {}", if menu { "in a menu" } else { "playing" });
+            }
+        }
         ran += 1;
         if outcome != FrameOutcome::Completed {
             break;
@@ -415,6 +429,10 @@ struct App {
     window: Option<Window>,
     keyboard: Keyboard,
     gamepads: gamepad::Gamepads,
+    /// the screens switched for the touch screen, see touch_controls
+    menu_mode: bool,
+    /// follows the game's menus for touch controls that switch the screens on their own
+    menu_follower: touch_controls::MenuFollower,
     audio: Option<audio::Audio>,
     /// the window's size, times the console's
     scale: u32,
@@ -701,6 +719,10 @@ impl App {
         let known = self.library.games.iter().find(|game| game.path == path && game.problem.is_none()).map(|game| game.program_id);
         let program_id = known.or_else(|| Some(zakuro_fs::Title::load(path).ok()?.program_id()));
         self.active = self.settings.for_game(program_id);
+        let controls = program_id.zip(settings::path()).and_then(|(id, file)| touch_controls::load(file.parent()?, &settings::game_key(id)));
+        self.gamepads.set_touch_controls(controls);
+        self.menu_mode = false;
+        self.menu_follower = touch_controls::MenuFollower::default();
         let started = self.start_game(path);
         if started.is_err() {
             self.active = self.settings.clone();
@@ -888,11 +910,26 @@ impl App {
                     *bound = button;
                 }
                 self.apply_settings();
+            } else if self.game.is_some() && self.gamepads.touch_controls().is_some_and(|touch| touch.toggle == Some(button)) && !self.menus.menu_open {
+                self.toggle_menu_mode();
             } else if button == gilrs::Button::Mode && self.game.is_some() {
                 self.menus.menu_open = !self.menus.menu_open;
                 self.keyboard.release();
             }
         }
+    }
+
+    /// switches the screens to the game's arrangement for its touch screen, and back to the usual one
+    fn toggle_menu_mode(&mut self) {
+        let Some(menu_layout) = self.gamepads.touch_controls().map(|touch| touch.menu_layout) else { return };
+        self.menu_mode = !self.menu_mode;
+        log::info!("screens arranged for {}", if self.menu_mode { "the game's menu" } else { "playing" });
+        self.active = self.settings.for_game(self.program_id());
+        if self.menu_mode {
+            self.active.layout = menu_layout;
+        }
+        self.gamepads.set_menu_mode(self.menu_mode);
+        self.apply_layout();
     }
 
     /// is the pointer busy w/ something other than the game
@@ -969,6 +1006,9 @@ impl App {
     fn apply_settings(&mut self) {
         self.settings.save();
         self.active = self.settings.for_game(self.program_id());
+        if let (true, Some(touch)) = (self.menu_mode, self.gamepads.touch_controls()) {
+            self.active.layout = touch.menu_layout;
+        }
         if let Some(game) = &mut self.game {
             if game.system.gpu.interpolates() != self.active.frame_interpolation {
                 let on = game.system.set_interpolation(self.active.frame_interpolation);
@@ -1466,13 +1506,22 @@ impl App {
             }
         }
         game.count_frame();
+        let watch = self.gamepads.touch_controls().and_then(|touch| touch.auto_menu).filter(|_| ours);
+        let menu = watch.map(|watch| watch.in_menu(|address| game.system.memory.peek32(address)));
         let sound = game.system.take_audio();
         // fast forward plays no sound, there's too much of it too soon
         if let (Some(audio), false) = (&self.audio, self.fast_forwarding) {
             audio.push(&sound);
         }
         match outcome {
-            FrameOutcome::Completed => {}
+            FrameOutcome::Completed => {
+                // a game's menu shows the screens arranged for it, its gameplay the usual way
+                if let Some(Some(shown)) = menu.map(|menu| self.menu_follower.update(menu)) {
+                    if shown != self.menu_mode {
+                        self.toggle_menu_mode();
+                    }
+                }
+            }
             FrameOutcome::Exited => {
                 log::info!("the title exited");
                 self.back_to_library();

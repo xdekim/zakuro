@@ -26,10 +26,11 @@ pub enum Screens {
     TopOnly,
     BottomOnly,
     LargeTop,
+    Overlay,
 }
 
 impl Screens {
-    pub const ALL: [Screens; 5] = [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::TopOnly, Screens::BottomOnly];
+    pub const ALL: [Screens; 6] = [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::Overlay, Screens::TopOnly, Screens::BottomOnly];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -38,6 +39,7 @@ impl Screens {
             Screens::TopOnly => "Top screen only",
             Screens::BottomOnly => "Bottom screen only",
             Screens::LargeTop => "Big top screen, small bottom one",
+            Screens::Overlay => "Top screen, bottom one small over it",
         }
     }
 
@@ -48,6 +50,7 @@ impl Screens {
             Screens::TopOnly => ScreenLayout::TopOnly,
             Screens::BottomOnly => ScreenLayout::BottomOnly,
             Screens::LargeTop => ScreenLayout::LargeTop,
+            Screens::Overlay => ScreenLayout::Overlay,
         }
     }
 
@@ -733,7 +736,7 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// the system's place for a program's settings
-fn path() -> Option<PathBuf> {
+pub fn path() -> Option<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
     let dir = if cfg!(windows) {
         var("APPDATA")

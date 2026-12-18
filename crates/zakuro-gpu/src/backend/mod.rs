@@ -98,6 +98,9 @@ pub enum ScreenLayout {
     BottomOnly,
     /// the top screen big, the bottom one small at its lower right
     LargeTop,
+    /// the top screen alone filling the window, the bottom one small over its lower right corner,
+    /// for a TV, where the bottom screen's touched thru a controller's touchpad
+    Overlay,
 }
 
 /// the orientation of both screens, north is up
@@ -163,6 +166,7 @@ impl ScreenLayout {
             ScreenLayout::TopOnly => (top_width, 240.0),
             ScreenLayout::BottomOnly => (320.0, 240.0),
             ScreenLayout::LargeTop => (top_width + LARGE_TOP_BOTTOM.0 as f32, 240.0),
+            ScreenLayout::Overlay => (top_width, 240.0),
         }
     }
 }
@@ -173,6 +177,10 @@ pub const TOP_WIDTH: f32 = 400.0;
 
 /// the bottom screen's size next to the big top one, half the console's
 const LARGE_TOP_BOTTOM: (u32, u32) = (160, 120);
+
+/// how big the bottom screen is over the top one, a part of the top screen's height, and how far in from its corner
+const OVERLAY_SHARE: f32 = 0.26;
+const OVERLAY_MARGIN: f32 = 4.0;
 
 /// figures out where the screens go in a window, keeping the 3DS's aspect ratio (or the top screen top_w wide),
 /// rotating and centering them, scaled by a whole number when integer asks and the window has room
@@ -218,6 +226,16 @@ pub fn layout(window_width: u32, window_height: u32, arrangement: ScreenLayout, 
             Some(Viewport {
                 x: top_w * scale,
                 y: 240.0 * scale - 240.0 * small,
+                width: 320.0 * small,
+                height: 240.0 * small,
+            })
+        }
+        ScreenLayout::Overlay => {
+            let small = OVERLAY_SHARE * scale;
+            let margin = OVERLAY_MARGIN * scale;
+            Some(Viewport {
+                x: top_w * scale - 320.0 * small - margin,
+                y: 240.0 * scale - 240.0 * small - margin,
                 width: 320.0 * small,
                 height: 240.0 * small,
             })
