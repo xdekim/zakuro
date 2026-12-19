@@ -142,6 +142,8 @@ fn count_at(queue: u32, priority: u32) -> u32 {
 pub struct Menus {
     /// where its layouts go on the top screen
     pub place: Affine,
+    /// whether to, or only stand in for the instructions the hooks took the place of
+    pub move_up: bool,
     /// set while the bottom screen shows nothing the player needs: its menu went up to the top one,
     /// or it shows the gameplay touch panel, as it does on the way into a menu
     pub shown: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -162,7 +164,7 @@ pub struct Menus {
 
 impl Default for Menus {
     fn default() -> Menus {
-        Menus { place: Affine::scaled(0.5, 2.0, 32.0), shown: Default::default(), up: false, last_line: String::new(), frame: 0, screen: 0, added: None, moved: Vec::new(), drawing: Vec::new() }
+        Menus { place: Affine::scaled(0.5, 2.0, 32.0), move_up: true, shown: Default::default(), up: false, last_line: String::new(), frame: 0, screen: 0, added: None, moved: Vec::new(), drawing: Vec::new() }
     }
 }
 
@@ -240,7 +242,7 @@ impl GuestHooks for Menus {
                     self.shown.store(self.up, std::sync::atomic::Ordering::Relaxed);
                     self.up = false;
                 }
-                if screen == TOP_UI {
+                if screen == TOP_UI && self.move_up {
                     self.bring_up(memory, manager);
                 }
             }

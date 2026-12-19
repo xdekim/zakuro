@@ -768,11 +768,15 @@ impl App {
         let started = self.start_game(path);
         // Majora's Mask 3D patched for its menus on the top screen gets the hooks the patch calls
         if let Some(game) = self.game.as_mut().filter(|_| started.is_ok()) {
-            let on_top = self.gamepads.touch_controls().is_some_and(|controls| controls.menus_on_top);
-            if on_top && mm3d_menus::patched(&mut game.system.memory) {
-                log::info!("mm3d: the code calls the menu hooks");
-                let menus = mm3d_menus::Menus::default();
-                self.menus_on_top = Some(menus.shown.clone());
+            // the patched code needs its hooks either way, they only move the menus when asked
+            if mm3d_menus::patched(&mut game.system.memory) {
+                let on_top = self.gamepads.touch_controls().is_some_and(|controls| controls.menus_on_top);
+                log::info!("mm3d: the code calls the menu hooks, menus on the top screen {on_top}");
+                let mut menus = mm3d_menus::Menus::default();
+                menus.move_up = on_top;
+                if on_top {
+                    self.menus_on_top = Some(menus.shown.clone());
+                }
                 game.system.guest_hooks = Some(Box::new(menus));
             }
         }
