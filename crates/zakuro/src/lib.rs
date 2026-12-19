@@ -632,8 +632,10 @@ const MAX_SKIPPED: u32 = 4;
 
 /// does a frame go unshown, the game running behind the schedule w/ a presenter that waits for the display,
 /// and fewer than MAX_SKIPPED unshown b4 it
-fn skips_showing(playing: bool, behind: bool, waits: bool, skipped: u32) -> bool {
-    playing && behind && waits && skipped < MAX_SKIPPED
+/// a picture in between always shows: the game's frame after it takes next to nothing, and catches up the schedule,
+/// while leaving it out shows the frame b4 twice, and kept the loop in step w/ leaving out each one after for a minute
+fn skips_showing(playing: bool, behind: bool, waits: bool, skipped: u32, between: bool) -> bool {
+    playing && behind && waits && skipped < MAX_SKIPPED && !between
 }
 
 /// on macOS the threads that emulate and draw ask for the performance cores, as the ones a player is waiting on:
@@ -1599,7 +1601,8 @@ impl App {
         // fast forward shows them at the console's frame rate, waiting on the display for no more
         let behind = Instant::now() > self.next_frame;
         let waits = self.backend.as_ref().is_some_and(Backend::waits_for_display);
-        let unshown = if fast { Instant::now() < self.next_shown } else { skips_showing(playing, behind, waits, self.skipped) };
+        let between = self.game.as_ref().is_some_and(|game| game.system.shows_between());
+        let unshown = if fast { Instant::now() < self.next_shown } else { skips_showing(playing, behind, waits, self.skipped, between) };
         if unshown {
             self.skipped += 1;
             if let Some(timing) = &mut self.frame_timing {
@@ -2116,11 +2119,12 @@ mod tests {
     /// a frame only goes unshown while the game runs behind w/ a presenter that waits for the display, a few in a row at most
     #[test]
     fn frames_go_unshown_only_when_showing_would_wait() {
-        assert!(skips_showing(true, true, true, 0));
-        assert!(skips_showing(true, true, true, MAX_SKIPPED - 1));
-        assert!(!skips_showing(true, true, true, MAX_SKIPPED), "a few in a row at most");
-        assert!(!skips_showing(true, true, false, 0), "mailbox shows every frame");
-        assert!(!skips_showing(true, false, true, 0), "on time");
-        assert!(!skips_showing(false, true, true, 0), "paused");
+        assert!(skips_showing(true, true, true, 0, false));
+        assert!(skips_showing(true, true, true, MAX_SKIPPED - 1, false));
+        assert!(!skips_showing(true, true, true, MAX_SKIPPED, false), "a few in a row at most");
+        assert!(!skips_showing(true, true, false, 0, false), "mailbox shows every frame");
+        assert!(!skips_showing(true, false, true, 0, false), "on time");
+        assert!(!skips_showing(false, true, true, 0, false), "paused");
+        assert!(!skips_showing(true, true, true, 0, true), "a picture in between always shows");
     }
 }
