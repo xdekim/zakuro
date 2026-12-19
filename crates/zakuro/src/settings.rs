@@ -542,6 +542,8 @@ pub struct Settings {
     pub texture_packs: bool,
     /// draw a picture in between each two of a game at 30 fps
     pub frame_interpolation: bool,
+    /// have MetalFX make that picture from the frames, on macOS
+    pub frame_generation: bool,
     /// run a game's recompiled code when it has some, instead of interpreting everything
     pub recompiled: bool,
     /// window size, times the console's
@@ -606,6 +608,7 @@ impl Default for Settings {
             resolution: 3,
             texture_packs: true,
             frame_interpolation: false,
+            frame_generation: true,
             recompiled: true,
             scale: 2,
             layout: Screens::Stacked,

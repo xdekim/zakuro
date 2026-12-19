@@ -18,6 +18,8 @@ pub struct SharedDevice {
     pub(crate) statistics: bool,
     /// the blend state draws set as they go
     pub(crate) dynamic: crate::raster::hardware::Dynamic,
+    /// does the device hand out the Metal objects under it (MoltenVK's VK_EXT_metal_objects), for MetalFX's frame generation
+    pub(crate) metal_objects: bool,
 }
 
 impl SharedDevice {

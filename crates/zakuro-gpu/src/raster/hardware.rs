@@ -35,6 +35,7 @@ use crate::shader::{Program, ShaderUnit, Vec4, DESCRIPTOR_SIZE, INPUT_REGISTERS,
 use crate::GpuMemory;
 use hasher::{QuickMap, QuickSet};
 
+mod fx;
 mod hasher;
 
 const SHADE_SPIRV: &[u8] = include_bytes!("../../shaders/shade.vert.spv");
@@ -642,7 +643,8 @@ fn surface_image(kind: Kind, depth_format: vk::Format) -> (vk::Format, vk::Image
         ),
         Kind::Depth(_) => (
             depth_format,
-            vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+            // sampled for frame generation's depth, see fx
+            vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
             vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL,
         ),
     };
@@ -1633,6 +1635,8 @@ pub struct Hardware {
     draws: u64,
     /// the pipelines compiled b4, kept on disk between runs, so a combination of fragment stages seen once doesn't stall again
     pipeline_cache: vk::PipelineCache,
+    /// frame generation w/ MetalFX, see fx
+    fx: Option<Box<fx::Fx>>,
     /// the file they are kept in, none for nowhere
     kept_pipelines: Option<Arc<std::path::Path>>,
 }
@@ -1650,6 +1654,7 @@ impl Hardware {
         let kept_pipelines: Option<Arc<std::path::Path>> = kept_pipelines.map(Into::into);
         let (instance, device, physical, family) = (shared.instance.clone(), shared.device.clone(), shared.physical, shared.family);
         let (logic_ops, statistics, dynamic) = (shared.logic_ops, shared.statistics, shared.dynamic);
+        let metal_objects = shared.metal_objects;
         // safe bc the physical device came from this instance
         let properties = unsafe { instance.get_physical_device_properties(physical) };
         let name = properties.device_name_as_c_str().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1871,6 +1876,7 @@ impl Hardware {
                 renderings: 0,
                 draws: 0,
                 pipeline_cache,
+                fx: None,
                 kept_pipelines,
             };
             let ring_usage = vk::BufferUsageFlags::VERTEX_BUFFER
@@ -1897,6 +1903,9 @@ impl Hardware {
                     let module = hardware.vertex_module(key.vertex);
                     hardware.compiler.send_generic(Job::Compile(key, module));
                 }
+            }
+            if direct {
+                hardware.start_fx(metal_objects);
             }
             Ok(hardware)
         }
@@ -2007,12 +2016,32 @@ impl Hardware {
         usage: vk::ImageUsageFlags,
         aspect: vk::ImageAspectFlags,
     ) -> Result<Image, String> {
+        self.image_with(width, height, levels, format, usage, aspect, false)
+    }
+
+    /// same, Metal handing out the texture under it when export
+    #[allow(clippy::too_many_arguments)]
+    fn image_with(
+        &self,
+        width: u32,
+        height: u32,
+        levels: u32,
+        format: vk::Format,
+        usage: vk::ImageUsageFlags,
+        aspect: vk::ImageAspectFlags,
+        export: bool,
+    ) -> Result<Image, String> {
+        let mut exported = vk::ExportMetalObjectCreateInfoEXT::default().export_object_type(vk::ExportMetalObjectTypeFlagsEXT::METAL_TEXTURE);
         // safe bc it's plain object creation on our device, plus a barrier into the command buffer being recorded
         unsafe {
+            let mut info = vk::ImageCreateInfo::default();
+            if export {
+                info = info.push_next(&mut exported);
+            }
             let image = self
                 .device
                 .create_image(
-                    &vk::ImageCreateInfo::default()
+                    &info
                         .image_type(vk::ImageType::TYPE_2D)
                         .format(format)
                         .extent(vk::Extent3D { width, height, depth: 1 })
@@ -2593,6 +2622,14 @@ impl Hardware {
         }
         self.mark(Work::Copy, false);
         self.barrier();
+        // frame generation's motion starts out still
+        if self.clear_twin(index) {
+            self.uploads = true;
+            let s = &mut self.surfaces[index];
+            s.twinned = true;
+            s.twin_changed();
+            return Ok(());
+        }
         let s = &self.surfaces[index];
         let Some(twin) = &s.twin else { unreachable!("made above") };
         let aspect = match kind {
@@ -3273,7 +3310,17 @@ impl Hardware {
     /// copies the vertices the CPU shaded and placed into the batch,
     /// w/ the target's pixels as clip space and w kept for perspective, then the triangles' indices,
     /// and says where both start
-    fn place(&mut self, vertices: &[Screen], indices: &[u32], (width, height): (f32, f32), depth_map: DepthMap) -> Result<(u64, u64), String> {
+    /// moving, frame generation's draw in between, the quaternion holds where each vertex was the frame b4,
+    /// which goes in as the target's clip space, and the view half the target's size in pixels, see motion.vert
+    fn place(
+        &mut self,
+        vertices: &[Screen],
+        indices: &[u32],
+        (width, height): (f32, f32),
+        depth_map: DepthMap,
+        moving: bool,
+    ) -> Result<(u64, u64), String> {
+        let half = (width * self.scale as f32 * 0.5, height * self.scale as f32 * 0.5);
         let index_bytes = (indices.len() * 4) as u64;
         let index_offset = self.stage(index_bytes, 4)?;
         let staging = self.ring(index_offset, index_bytes);
@@ -3292,7 +3339,7 @@ impl Hardware {
             let y = v.y / height * 2.0 - 1.0;
             let depth = v.z * depth_map.scale + depth_map.offset;
             let (c, t, q, view) = (v.color_over_w, v.texcoords_over_w, v.quaternion_over_w, v.view_over_w);
-            let values: [f32; 24] = [
+            let mut values: [f32; 24] = [
                 x * w,
                 y * w,
                 0.0,
@@ -3318,6 +3365,10 @@ impl Hardware {
                 view[2] * w,
                 v.texcoord0_w_over_w * w,
             ];
+            if moving {
+                let (x, y, w) = (q[0] * w, q[1] * w, q[2] * w);
+                values[16..24].copy_from_slice(&[x / width * 2.0 - w, y / height * 2.0 - w, w, 0.0, half.0, half.1, 0.0, 0.0]);
+            }
             for (bytes, value) in out.as_chunks_mut::<4>().0.iter_mut().zip(values) {
                 *bytes = value.to_le_bytes();
             }
@@ -3837,9 +3888,11 @@ impl Hardware {
         let (width, height) = (draw.width as f32, draw.height as f32);
         let depth_map = draw.depth_map;
         self.collect();
+        // frame generation's draw in between w/ where its vertices were
+        let moving = self.take_moving(pass) && matches!(draw.geometry, Geometry::Placed { .. });
         let (vertex_count, (vertex_offset, index_offset), shaded, (vertex, translating)) = match draw.geometry {
             Geometry::Placed { vertices, indices } => {
-                let offsets = self.place(vertices, indices, (width, height), depth_map)?;
+                let offsets = self.place(vertices, indices, (width, height), depth_map, moving)?;
                 (indices.len(), offsets, None, (VertexStage::Placed, false))
             }
             Geometry::Shaded(shading) => {
@@ -3946,6 +3999,10 @@ impl Hardware {
         };
         let pipeline = self.pipeline_for(key, translating)?;
 
+        // the world as it was b4 the HUD, for frame generation
+        if real && self.generates() && self.is_ui(color, depth.is_some(), blend) {
+            self.capture_scene(color)?;
+        }
         self.mark(Work::Draw, false);
         if self.uploads {
             self.end_rendering();
@@ -4046,8 +4103,21 @@ impl Hardware {
         };
         if real {
             self.record(&recorded);
+            self.pair(color, depth);
         }
-        if twin {
+        if twin && self.generates() {
+            let placed = matches!(draw.geometry, Geometry::Placed { .. });
+            let drawn = if self.is_ui(color, depth.is_some(), recorded.blend) {
+                // what the HUD covers doesn't move, see fx
+                let views = if real { views } else { twin_views };
+                self.ui_draw(Recorded { views, ..recorded }, key, translating)?
+            } else {
+                self.motion_draw(Recorded { views: twin_views, ..recorded }, moving, placed)?
+            };
+            if let Some(drawn) = drawn {
+                self.twin_draws.push(drawn);
+            }
+        } else if twin {
             self.twin_draws.push(Recorded { views: twin_views, ..recorded });
         }
         Ok(())
@@ -4373,7 +4443,9 @@ impl Hardware {
             footprint,
         ];
         // and in between, from the input's twin into the output's, which holds what the output did b4
-        let twinned = self.twins && (self.surfaces[source].twinned || self.surfaces[target].twinned);
+        // frame generation's twins hold motion, which it turns upright itself, see fx
+        let generating = self.generates();
+        let twinned = !generating && self.twins && (self.surfaces[source].twinned || self.surfaces[target].twinned);
         let twinned = twinned
             && match self.make_twin(target) {
                 Ok(()) => true,
@@ -4398,6 +4470,14 @@ impl Hardware {
         self.capture_screen(target)?;
         if twinned && self.direct {
             self.upright_image(target, true)?;
+        }
+        if generating {
+            if let Err(error) = self.fx_display(source, target, &constants) {
+                log::error!("no frame generation, {error}");
+                self.wait()?;
+                self.drop_fx();
+                self.set_twins(false);
+            }
         }
         self.submit()?;
         Ok(true)
@@ -4956,11 +5036,18 @@ impl Hardware {
     pub(crate) fn upright_pixels(&mut self, screen: ScreenRef, twin: bool) -> Result<(Vec<u8>, u32), String> {
         let (row_pixels, rows) = screen.size;
         let index = self.surfaces.iter().position(|s| s.addr == screen.addr && s.width == row_pixels && s.height == rows).ok_or("no surface")?;
+        let generated = match twin {
+            true => self.fx_between(index, screen.batch)?,
+            false => None,
+        };
         let upright = match twin {
             true => self.surfaces[index].twin_upright.as_ref().filter(|upright| upright.batch == screen.batch),
             false => self.surfaces[index].upright.as_ref(),
         };
-        let image = upright.ok_or("nothing upright")?.image.image;
+        let image = match generated {
+            Some(generated) => generated.ok_or("nothing generated")?.0,
+            None => upright.ok_or("nothing upright")?.image.image,
+        };
         let (width, height) = (rows * self.scale, row_pixels * self.scale);
         let buffer = self.buffer(u64::from(width * height * 4), vk::BufferUsageFlags::TRANSFER_DST, true)?;
         self.begin()?;
@@ -5024,14 +5111,34 @@ impl Hardware {
             s.addr == screen.addr && s.width == row_pixels && s.height == rows && s.kind == Kind::Color(screen.format) && !s.tiled
         });
         let Some(index) = found else { return Ok(None) };
-        let upright = match twin {
-            true => self.surfaces[index].twin_upright.as_ref(),
-            false => self.surfaces[index].upright.as_ref(),
+        // frame generation's picture in between is MetalFX's
+        let generated = match twin {
+            true => match self.fx_between(index, screen.batch) {
+                Ok(between) => between,
+                Err(error) => {
+                    log::error!("no frame generation, {error}");
+                    self.wait()?;
+                    self.drop_fx();
+                    self.set_twins(false);
+                    Some(None)
+                }
+            },
+            false => None,
         };
-        let Some(upright) = upright.filter(|upright| upright.batch == screen.batch) else {
-            return Ok(None);
+        let view = match generated {
+            Some(Some((_, view))) => view,
+            Some(None) => return Ok(None),
+            None => {
+                let upright = match twin {
+                    true => self.surfaces[index].twin_upright.as_ref(),
+                    false => self.surfaces[index].upright.as_ref(),
+                };
+                let Some(upright) = upright.filter(|upright| upright.batch == screen.batch) else {
+                    return Ok(None);
+                };
+                upright.image.view
+            }
         };
-        let view = upright.image.view;
         if screen.batch >= self.batch {
             self.submit()?;
         }
@@ -5688,6 +5795,7 @@ impl Drop for Hardware {
         // safe bc this waits for the GPU b4 anything it uses goes
         unsafe {
             let _ = self.device.device_wait_idle();
+            self.drop_fx();
             if let Some(path) = &self.kept_pipelines {
                 save_pipeline_cache(&self.device, self.pipeline_cache, path);
             }
@@ -5909,6 +6017,10 @@ pub(crate) fn render_device(
     if dynamic.logic_op {
         extensions.push(ash::ext::extended_dynamic_state2::NAME.as_ptr());
     }
+    let metal_objects = fx::metal_objects(instance, physical);
+    if metal_objects {
+        extensions.push(ash::ext::metal_objects::NAME.as_ptr());
+    }
     let mut blend_state = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default()
         .extended_dynamic_state3_color_blend_enable(true)
         .extended_dynamic_state3_color_blend_equation(true)
@@ -5918,6 +6030,8 @@ pub(crate) fn render_device(
     // what the GPU shades counted along w/ its times
     let statistics = std::env::var_os("ZAKURO_GPU_TIMES").is_some() && supported.pipeline_statistics_query == vk::TRUE;
     let features = vk::PhysicalDeviceFeatures::default()
+        // frame generation's motion is RG16F, see fx
+        .shader_storage_image_extended_formats(supported.shader_storage_image_extended_formats == vk::TRUE)
         .depth_clamp(true)
         .logic_op(logic_ops)
         .pipeline_statistics_query(statistics);
@@ -5942,7 +6056,7 @@ pub(crate) fn render_device(
     // safe bc it's a queue the device was made w/
     let queue = unsafe { device.get_device_queue(family, 0) };
     let (_entry, instance) = (entry.clone(), instance.clone());
-    Ok(SharedDevice { _entry, instance, physical, family, device, queue, logic_ops, statistics, dynamic })
+    Ok(SharedDevice { _entry, instance, physical, family, device, queue, logic_ops, statistics, dynamic, metal_objects })
 }
 
 /// which of the blend state the device lets draws set as they go, none w/ ZAKURO_STATIC_BLEND set, to compare the two

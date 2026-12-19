@@ -743,6 +743,23 @@ impl Gpu {
         on
     }
 
+    /// has MetalFX make the pictures in between from the frames, where each pixel was and its depth, instead of drawing them,
+    /// whether it does, it can on macOS w/ a GPU MoltenVK hands the Metal objects of
+    pub fn set_generation(&mut self, on: bool) -> bool {
+        #[cfg(feature = "vulkan")]
+        if let Some(hardware) = self.resources.hardware.as_mut() {
+            hardware.set_twins(false);
+            return hardware.set_generating(on);
+        }
+        let _ = on;
+        false
+    }
+
+    /// does MetalFX make the pictures in between
+    pub fn generates(&self) -> bool {
+        self.resources.generates()
+    }
+
     /// whether frame interpolation is on
     pub fn interpolates(&self) -> bool {
         self.interpolation.is_some()
@@ -1119,7 +1136,10 @@ impl Gpu {
         let geometry = self.internal[REG_GEOSTAGE_CONFIG] & 0x3 == 2;
         let twins = self.resources.twins();
         let mut between = match self.interpolation.as_mut() {
-            Some(interpolation) => interpolation.draw(&self.internal, &self.vertex_shader, geometry.then_some(&self.geometry_shader), twins),
+            Some(interpolation) => {
+                interpolation.exact = self.resources.generates();
+                interpolation.draw(&self.internal, &self.vertex_shader, geometry.then_some(&self.geometry_shader), twins)
+            }
             None => None,
         };
         // a model sweeping past right beside the camera isn't drawn halfway, see raster::crosses_eye
@@ -1135,6 +1155,8 @@ impl Gpu {
             if self.eye_checks % 20000 == 0 && std::env::var_os("ZAKURO_EYE_STATS").is_some() {
                 println!("eye: {} checked, {} left out, {:?}", self.eye_checks, self.eye_crossed, self.eye_time);
             }
+            // frame generation shows it where it was and is, not halfway, and needs where it was
+            let crosses = crosses && !self.resources.generates();
             match crosses {
                 true => {
                     self.eye_crossed += 1;
@@ -1157,7 +1179,11 @@ impl Gpu {
             handed,
         );
         if let Some(mut between) = between {
-            self.swap_uniforms(&mut between);
+            // frame generation draws it where it is, w/ where it was, see raster::crosses_eye, instead of halfway
+            let generates = self.resources.generates() && !geometry;
+            if !generates {
+                self.swap_uniforms(&mut between);
+            }
             self.resources.set_pass(raster::Pass::Twin);
             raster::draw(
                 &self.internal,
@@ -1169,11 +1195,14 @@ impl Gpu {
                 indexed,
                 None,
             );
-            self.swap_uniforms(&mut between);
+            if !generates {
+                self.swap_uniforms(&mut between);
+            }
             if let Some(interpolation) = &mut self.interpolation {
                 interpolation.give_back(between);
             }
         }
+        self.resources.previous = None;
         self.resources.set_pass(raster::Pass::Real);
         self.vertices_drawn += vertices as u64;
     }

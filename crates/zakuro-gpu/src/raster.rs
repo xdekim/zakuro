@@ -1043,6 +1043,23 @@ fn place(registers: &[u32], shaded: &[Vertex], order: Option<&[usize]>, viewport
     Placement { placed, indices, triangles, clipped_away, culled }
 }
 
+/// puts where each vertex was the frame b4 in its quaternion, which the motion pass doesn't light w/,
+/// as the window coords times w and w, linear in clip space like clipping needs, see hardware::fx
+#[cfg(feature = "vulkan")]
+fn carry_previous(registers: &[u32], viewport: (f32, f32, f32, f32), shaded: &mut [Vertex], previous: &[Vec4]) {
+    let (vx, vy, vw, vh) = viewport;
+    let flip = upside_down(registers).then(|| buffer_size(registers, viewport).1 as f32);
+    for (vertex, &[x, y, _, w]) in shaded.iter_mut().zip(previous) {
+        let window_x = (vx + 0.5 * vw) * w + 0.5 * vw * x;
+        let window_y = (vy + 0.5 * vh) * w + 0.5 * vh * y;
+        let window_y = match flip {
+            Some(height) => height * w - window_y,
+            None => window_y,
+        };
+        vertex.quaternion = [window_x, window_y, w, 0.0];
+    }
+}
+
 /// is texture unit 0 projected (a texture of type 3 in bits 28 to 30 of its GPUREG_TEXUNIT0_PARAM)
 /// its u and v get divided by coord set 0's w, titles cast reflections and shadows onto a surface w/ that
 fn projected(registers: &[u32]) -> bool {
@@ -1462,6 +1479,9 @@ pub struct Resources {
     /// the host GPU, when draws go to it instead of the software path
     #[cfg(feature = "vulkan")]
     pub(crate) hardware: Option<hardware::Hardware>,
+    /// for frame generation, where the next draw in between had its vertices the frame b4, in clip space,
+    /// one per vertex the vertex shader makes, see crosses_eye
+    pub(crate) previous: Option<Vec<Vec4>>,
 }
 
 impl Resources {
@@ -1496,6 +1516,15 @@ impl Resources {
         }
         #[cfg(not(feature = "vulkan"))]
         let _ = pass;
+    }
+
+    /// does frame generation draw where things moved into the twins instead of the picture in between, see hardware::fx
+    pub(crate) fn generates(&self) -> bool {
+        #[cfg(feature = "vulkan")]
+        if let Some(hardware) = self.hardware.as_ref() {
+            return hardware.generates();
+        }
+        false
     }
 
     /// do draws go into twins, frame interpolation drawing the in between pictures
@@ -2871,6 +2900,9 @@ pub(crate) fn crosses_eye<M: GpuMemory>(
     *vertex_shader.float_uniforms = own;
     scratch.inputs = inputs;
     resources.scratch = Some(scratch);
+    if resources.generates() {
+        resources.previous = Some(then.clone());
+    }
     let too_near = |p: &[f32; 4]| p[3] <= 0.0 || p[2] > 0.0;
     let topology = (registers[REG_PRIMITIVE_CONFIG] >> 8) & 0x3;
     let corners = |set: &[[f32; 4]], (a, b, c): (usize, usize, usize)| [set[order[a]], set[order[b]], set[order[c]]];
@@ -3235,7 +3267,18 @@ fn rasterize<M: GpuMemory>(registers: &[u32], memory: &mut M, resources: &mut Re
             (shaded, None, &placed_here)
         }
         Vertices::Unshaded { vertex_shader, geometry_shader, inputs, order } => {
-            processed = process_vertices(registers, vertex_shader, geometry_shader, inputs, order);
+            let mut shaded = process_vertices(registers, vertex_shader, geometry_shader, inputs, order);
+            #[cfg(feature = "vulkan")]
+            if let Some(hardware) = resources.hardware.as_mut() {
+                // frame generation's draw in between carries where each vertex was the frame b4
+                let previous = resources.previous.take().filter(|_| hardware.pass == Pass::Twin && hardware.generates());
+                let previous = previous.filter(|previous| previous.len() == shaded.0.len() && shaded.1.is_some() == order.is_some());
+                hardware.set_moving(previous.is_some());
+                if let Some(previous) = previous {
+                    carry_previous(registers, viewport, &mut shaded.0, &previous);
+                }
+            }
+            processed = shaded;
             placed_here = place(registers, &processed.0, processed.1, viewport);
             (&processed.0[..], processed.1, &placed_here)
         }

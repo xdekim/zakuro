@@ -102,6 +102,9 @@ pub(crate) struct Interpolation {
     moved: u32,
     jumped: u32,
     jumping: u32,
+    /// for frame generation, which wants where a draw was, not a halfway that looks right: every match that moved,
+    /// jumps too, halfway exactly, see draw
+    pub(crate) exact: bool,
 }
 
 /// how the draws of a frame went (see Interpolation::frame_done)
@@ -245,7 +248,7 @@ impl Interpolation {
             }
             *still_restless = RESTLESS;
         }
-        if !jumped && !lerped {
+        if !jumped && !lerped && !self.exact {
             // what moved jumped, and is as the frame has it
             self.spare = Some(between);
             return None;
@@ -256,6 +259,16 @@ impl Interpolation {
                 _ => self.jumping += 1,
             }
             *still_restless = RESTLESS;
+        }
+        // frame generation works out where it was from the halfway, see Gpu::draw
+        if self.exact {
+            for (uniform, ((out, before), now)) in between.iter_mut().zip(before.iter()).zip(now.iter()).enumerate() {
+                *out = std::array::from_fn(|i| if placed(uniform) { (before[i] + now[i]) * 0.5 } else { now[i] });
+            }
+            self.moved += 1;
+            return Some(between);
+        }
+        if jumped {
             self.spare = Some(between);
             return None;
         }

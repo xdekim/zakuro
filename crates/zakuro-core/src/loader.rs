@@ -203,6 +203,12 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
         }
     }
     if system.config.interpolate {
+        if system.config.generate {
+            match system.gpu.set_generation(true) {
+                true => log::info!("frame generation w/ MetalFX on"),
+                false => log::info!("no MetalFX frame generation here, frame interpolation draws the pictures in between"),
+            }
+        }
         match system.set_interpolation(true) {
             true => log::info!("frame interpolation on"),
             false => log::warn!("frame interpolation takes the 3D drawn on the GPU and shown with Vulkan, it is off"),

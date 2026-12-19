@@ -370,6 +370,13 @@ fn run_headless(
     // ZAKURO_SHOTS=frame,frame,... saves both screens at those frames into ZAKURO_SHOT_DIR (or here)
     let shots: Vec<u64> = std::env::var("ZAKURO_SHOTS").unwrap_or_default().split(',').filter_map(|frame| frame.trim().parse().ok()).collect();
     let matches_log = std::env::var_os("ZAKURO_MATCHES").is_some();
+    // ZAKURO_BETWEEN_CHECK=1 tells, for each picture drawn in between, how many of its pixels differ from the pictures around it
+    // where those two agree, what a draw put in the wrong place shows as; ZAKURO_BETWEEN_SAVE=n saves those past n
+    let between_check = std::env::var_os("ZAKURO_BETWEEN_CHECK").is_some();
+    let between_save: Option<u64> = std::env::var("ZAKURO_BETWEEN_SAVE").ok().and_then(|n| n.parse().ok());
+    // ZAKURO_BETWEEN_AT=frame,frame,... saves those frames' too, whatever they hold
+    let between_at: Vec<u64> = std::env::var("ZAKURO_BETWEEN_AT").unwrap_or_default().split(',').filter_map(|frame| frame.trim().parse().ok()).collect();
+    let mut last_own: Option<Vec<u8>> = None;
     for frame in 0..frames {
         if let Some(replay) = replay.as_deref_mut() {
             let input = replay.input(frame);
@@ -387,6 +394,30 @@ fn run_headless(
         }
         if shots.contains(&frame) {
             save_shots(system, frame);
+        }
+        if between_check {
+            let top = zakuro_common::Screen::Top;
+            let own = system.upright_screen(top, false);
+            if system.shows_between() {
+                if let (Some((between, width, height)), Some((now, _, _)), Some(before)) = (system.upright_screen(top, true), own.as_ref(), last_own.as_ref()) {
+                    if now.len() == between.len() && before.len() == between.len() {
+                        let far = |a: &[u8], b: &[u8]| a.iter().zip(b).take(3).map(|(x, y)| x.abs_diff(*y) as u32).sum::<u32>() > 120;
+                        let odd = between.chunks(4).zip(before.chunks(4)).zip(now.chunks(4)).filter(|((m, b), n)| !far(b, n) && far(m, b) && far(m, n)).count();
+                        println!("between {frame}: {odd} odd pixels");
+                        if between_save.is_some_and(|least| odd as u64 >= least) || between_at.contains(&frame) {
+                            let dir = std::env::var_os("ZAKURO_SHOT_DIR").map(PathBuf::from).unwrap_or_default();
+                            for (name, pixels) in [("before", before.as_slice()), ("between", between.as_slice()), ("after", now.as_slice())] {
+                                if let Some(picture) = image::RgbaImage::from_raw(width, height, pixels.to_vec()) {
+                                    let _ = picture.save(dir.join(format!("odd-{frame}-{name}.png")));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((own, _, _)) = own {
+                last_own = Some(own.to_vec());
+            }
         }
         // ZAKURO_MATCHES=1 tells how frame interpolation matched each frame's draws
         if matches_log {
@@ -730,6 +761,7 @@ impl App {
             hardware_renderer: self.options.hardware_rasterizer.unwrap_or(settings.hardware_rasterizer),
             texture_packs: settings.texture_packs,
             interpolate: settings.frame_interpolation,
+            generate: settings.frame_generation,
             enhancements: settings
                 .enhancements
                 .iter()
@@ -1101,6 +1133,10 @@ impl App {
             self.active.layout = touch.menu_layout;
         }
         if let Some(game) = &mut self.game {
+            if game.system.gpu.generates() != (self.active.frame_generation && self.active.frame_interpolation) {
+                let on = game.system.gpu.set_generation(self.active.frame_generation && self.active.frame_interpolation);
+                log::info!("MetalFX frame generation {}", if on { "on" } else { "off" });
+            }
             if game.system.gpu.interpolates() != self.active.frame_interpolation {
                 let on = game.system.set_interpolation(self.active.frame_interpolation);
                 log::info!("frame interpolation {}", if on { "on" } else { "off" });

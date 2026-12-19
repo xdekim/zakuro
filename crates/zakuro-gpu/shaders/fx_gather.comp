@@ -1,0 +1,80 @@
+#version 450
+
+// frame generation's motion and depth for a screen, upright like its picture: what a display transfer did to the color
+// (see transfer.comp) then turning it upright (see upright.comp), followed back from each pixel of the upright picture
+// to the pixel of the buffer drawn into, whose twin holds the motion (see motion.frag) and whose depth buffer the depth
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0, rgba8) uniform readonly image2D motion_in;
+// the depth buffer drawn w/ it, the same size
+layout(set = 0, binding = 1) uniform sampler2D depth_in;
+layout(set = 0, binding = 2, rg16f) uniform writeonly image2D motion_out;
+layout(set = 0, binding = 3, r32f) uniform writeonly image2D depth_out;
+// the motion shown as colors in place of the picture in between, when debugging, see fx.rs
+layout(set = 0, binding = 4, rgba8) uniform writeonly image2D shown_out;
+// the buffer's picture b4 the HUD went over it, and after, and the two upright for MetalFX:
+// the world, and the HUD alone, premultiplied by how much it covers, which it puts back over what it makes
+layout(set = 0, binding = 5, rgba8) uniform readonly image2D scene_in;
+layout(set = 0, binding = 6, rgba8) uniform writeonly image2D ui_out;
+layout(set = 0, binding = 7, rgba8) uniform readonly image2D final_in;
+layout(set = 0, binding = 8, rgba8) uniform writeonly image2D scene_out;
+
+layout(push_constant) uniform Gather {
+    ivec2 size;
+    int output_height;
+    int input_height;
+    ivec2 scale;
+    int flip;
+    int source_row;
+    int source_height;
+    int has_depth;
+    int show;
+    int straight;
+} g;
+
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (at.x >= g.size.x || at.y >= g.size.y) {
+        return;
+    }
+    // the output of the transfer, then the pixel of the buffer it read
+    ivec2 shown = ivec2(g.size.y - 1 - at.y, g.size.x - 1 - at.x);
+    ivec2 out_at = ivec2(shown.x, g.output_height - 1 - shown.y);
+    int x = out_at.x * g.scale.x;
+    int y = out_at.y * g.scale.y;
+    if (g.flip != 0) {
+        y = g.input_height - 1 - y;
+    }
+    int row = g.source_height - 1 - (g.source_row + y);
+    ivec2 bounds = imageSize(motion_in);
+    if (x < 0 || x >= bounds.x || row < 0 || row >= bounds.y) {
+        imageStore(motion_out, at, vec4(0.0));
+        imageStore(depth_out, at, vec4(1.0));
+        imageStore(ui_out, at, vec4(0.0));
+        imageStore(scene_out, at, vec4(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
+    vec4 packed = imageLoad(motion_in, ivec2(x, row));
+    // what the HUD left uncovered, and the motion there
+    float open = packed.a;
+    vec2 drawn = open > 0.02 ? vec2(packed.r / open * 255.0 - 128.0, (packed.g - packed.b) / open * 255.0) : vec2(0.0);
+    vec4 scene = imageLoad(scene_in, ivec2(x, row));
+    vec4 final_color = imageLoad(final_in, ivec2(x, row));
+    float covered = 1.0 - open;
+    imageStore(scene_out, at, vec4(scene.rgb, 1.0));
+    vec3 ui = clamp(final_color.rgb - scene.rgb * open, 0.0, 1.0);
+    imageStore(ui_out, at, g.straight != 0 ? vec4(covered > 0.004 ? clamp(ui / covered, 0.0, 1.0) : vec3(0.0), covered) : vec4(ui, covered));
+    // the buffer's x runs down the upright picture's rows, the other way, and its rows across them the other way unless flipped
+    float flip = g.flip != 0 ? -1.0 : 1.0;
+    vec2 upright = vec2(-drawn.y / (float(g.scale.y) * flip), -drawn.x / float(g.scale.x));
+    imageStore(motion_out, at, vec4(upright, 0.0, 0.0));
+    float depth = g.has_depth != 0 ? texelFetch(depth_in, ivec2(x, row), 0).r : 1.0;
+    imageStore(depth_out, at, vec4(depth));
+    if (g.show == 1) {
+        imageStore(shown_out, at, vec4(clamp(0.5 + upright / 512.0, 0.0, 1.0), any(notEqual(upright, vec2(0.0))) ? 1.0 : 0.0, 1.0));
+    } else if (g.show == 2) {
+        imageStore(shown_out, at, vec4(vec3(depth), 1.0));
+    }
+}

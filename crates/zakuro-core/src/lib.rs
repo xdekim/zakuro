@@ -70,6 +70,8 @@ pub struct Config {
     /// draw a picture between every two for titles drawing every other refresh (see System::pace)
     /// when the host GPU draws the 3D and shows the screens straight from its device
     pub interpolate: bool,
+    /// and have MetalFX make it from the frames, where the frame b4 had each pixel and its depth, on macOS when it can
+    pub generate: bool,
     /// the owner's name, up to 10 chars, titles show it and local wireless tells others
     pub username: String,
     /// the number telling this console apart over local wireless, config block 0x00090000
@@ -103,6 +105,7 @@ impl Default for Config {
             device: None,
             clock: None,
             interpolate: false,
+            generate: false,
             username: "Zakuro".into(),
             console_id: 0x5A4B_0000_0000_0001,
             dlp_child: None,

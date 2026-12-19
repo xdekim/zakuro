@@ -724,6 +724,9 @@ impl Menus {
                 });
                 let interpolates = settings.hardware_rasterizer && settings.renderer == Renderer::Vulkan;
                 ui.add_enabled_ui(interpolates, |ui| interpolation(ui, &mut settings.frame_interpolation));
+                if cfg!(target_os = "macos") {
+                    ui.add_enabled_ui(interpolates && settings.frame_interpolation, |ui| generation(ui, &mut settings.frame_generation));
+                }
                 window_scale(ui, &mut settings.scale);
                 screens(ui, &mut settings.layout);
                 rotation(ui, &mut settings.orientation);
@@ -1039,6 +1042,11 @@ fn texture_packs(ui: &mut egui::Ui, value: &mut bool) {
 fn interpolation(ui: &mut egui::Ui, value: &mut bool) {
     ui.checkbox(value, "Frame interpolation")
         .on_hover_text("A game at 30 frames a second gets a picture drawn in between each two of its own, with everything halfway between where it was in both, so it moves at 60. The screens show a 60th of a second late. It takes the 3D drawn on the GPU and the Vulkan presenter.");
+}
+
+fn generation(ui: &mut egui::Ui, value: &mut bool) {
+    ui.checkbox(value, "MetalFX frame generation")
+        .on_hover_text("MetalFX makes the picture in between from the game's two frames, told where each pixel was the frame before and how far away it is, instead of drawing everything again halfway. Off, frame interpolation draws it.");
 }
 
 fn window_scale(ui: &mut egui::Ui, value: &mut u32) {
