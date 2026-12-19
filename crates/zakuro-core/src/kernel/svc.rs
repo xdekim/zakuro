@@ -104,7 +104,7 @@ pub fn dispatch(system: &mut System, number: u32) {
         }
         number if number >= crate::GUEST_HOOKS && system.guest_hooks.is_some() => {
             let mut hooks = system.guest_hooks.take().expect("checked");
-            if !hooks.svc(number, &mut system.cpu, &mut system.memory) {
+            if !hooks.svc(number, system) {
                 log::warn!("no guest hook 0x{number:06X} at 0x{:08X}", system.cpu.current_pc());
             }
             system.guest_hooks = Some(hooks);

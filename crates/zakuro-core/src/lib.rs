@@ -145,7 +145,7 @@ struct Pacing {
 /// (like DekUI's for Majora's Mask 3D), each runs the instruction it took the place of itself
 pub trait GuestHooks: Send {
     /// runs hook number's work, false when it isn't one of these hooks'
-    fn svc(&mut self, number: u32, cpu: &mut Cpu, memory: &mut Memory) -> bool;
+    fn svc(&mut self, number: u32, system: &mut System) -> bool;
 }
 
 /// the first svc number a GuestHooks may take
