@@ -118,7 +118,8 @@ impl Default for Placement {
             row: pose(-14.3 + WIDE, 26.2, 0.55),
             spacing: 68.6,
             // DekUI hides Return off the screen for a Gear tab of its own, this keeps it where that one is
-            tabs: [pose(-14.9 + WIDE, 19.7, 0.62), pose(-34.1 + WIDE, 21.3, 0.64), pose(-65.4 + WIDE, 21.3, 0.64)],
+            // raised by 12 from DekUI's, whose bottom edge cuts them off
+            tabs: [pose(-14.9 + WIDE, 7.7, 0.62), pose(-34.1 + WIDE, 9.3, 0.64), pose(-65.4 + WIDE, 9.3, 0.64)],
             // up to the strip's right edge, the paused scene shows right of it (DekUI's own reaches further)
             backdrop: pose(150.0 - 320.0, 0.0, 1.0),
             description: pose(73.1, -6.0, 0.62),
@@ -812,13 +813,14 @@ impl Menus {
         self.model = Some((at, saved));
     }
 
-    /// the bottom screen shows only the gameplay touch panel, or the map's backdrop w/ the place's name the top
-    /// screen also shows, as on the way into a menu
+    /// the bottom screen shows only the gameplay touch panel, the map's backdrop w/ the place's name the top
+    /// screen also shows, as on the way into a menu, or the title screen's backdrop
     fn note_bottom(&mut self, memory: &mut Memory, manager: u32) {
         let at = memory.peek32(manager + 8 + BOTTOM_UI * 4);
         let Some(bottom) = queue(memory, at) else { return };
         let layouts: Vec<u32> = bottom.iter().flatten().copied().collect();
-        if layouts.iter().all(|&layout| layout_named(memory, layout, "TouchPanel") || layout_named(memory, layout, "MenuMapDungeon")) {
+        const UNNEEDED: [&str; 3] = ["TouchPanel", "MenuMapDungeon", "MenuStartup"];
+        if layouts.iter().all(|&layout| UNNEEDED.iter().any(|name| layout_named(memory, layout, name))) {
             self.up = true;
         }
     }
