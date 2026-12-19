@@ -145,6 +145,9 @@ impl Default for Placement {
 
 /// the strip's slots' anchors on the bottom screen (ItemIconSet2's item_set2_pos00..03)
 const ANCHORS: [(f32, f32); 4] = [(292.0, 28.0), (293.0, 95.0), (283.0, 146.0), (292.0, 211.0)];
+/// the slots' letters, I, X, Y and II, from their anchors on the bottom screen: at the square ones' top left corner,
+/// up and left of the round ones
+const LETTERS: [(f32, f32); 4] = [(-18.0, -16.0), (-19.0, -20.0), (-17.0, -20.0), (-17.0, -16.0)];
 /// the tabs' anchors on the bottom screen, w/ their backing
 const TAB_ANCHORS: [(f32, f32); 3] = [(0.0, 202.0), (64.0, 206.0), (154.0, 204.0)];
 /// the middle of the description window on the top screen
@@ -215,6 +218,18 @@ struct Write {
 struct Changes {
     writes: Vec<Write>,
     seen: Vec<u32>,
+    /// the strip's I, X, Y and II hidden, for the controller's own marks drawn over where they are
+    glyphs: bool,
+    /// where those letters are, by slot, on the top screen in its pixels
+    letters: Vec<(usize, f32, f32)>,
+}
+
+/// the controller's own marks for the pause strip's I, X, Y and II: whether to draw them,
+/// and where the letters they take the place of are on the top screen, by slot, as the last frame drew them
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Glyphs {
+    pub on: bool,
+    pub slots: [Option<(f32, f32)>; 4],
 }
 
 impl Changes {
@@ -265,6 +280,31 @@ fn layout_named(memory: &mut Memory, layout: u32, name: &str) -> bool {
     let Some(resource) = valid(memory.peek32(layout + 4)) else { return false };
     let at = memory.peek32(resource + 0x18);
     is_named(memory, at, name)
+}
+
+/// a pane's child by name
+fn child(memory: &mut Memory, node: u32, name: &str) -> Option<u32> {
+    children(memory, node)?.into_iter().find(|&kid| valid(kid).is_some() && named(memory, kid, name))
+}
+
+/// the HUD's I, X, Y and II above its item buttons hidden, the buttons a controller presses known by their place
+fn hide_item_letters(memory: &mut Memory, hud: u32, changes: &mut Changes) -> bool {
+    let set = |memory: &mut Memory| -> Option<u32> {
+        let all = child(memory, hud + 8, "all")?;
+        let group = child(memory, all, "item_button_g")?;
+        let set = child(memory, group, "item_icon_set")?;
+        let root = embedded_root(memory, set)?;
+        child(memory, root, "all")
+    };
+    let Some(all) = set(memory) else { return false };
+    let mut hid = false;
+    for (icon, letter) in [("icon_item_1_g", "disp_1_pane"), ("icon_item_x_g", "disp_x_pane"), ("icon_item_y_g", "disp_y_pane"), ("icon_item_2_g", "disp_2_pane")] {
+        if let Some(pane) = child(memory, all, icon).and_then(|icon| child(memory, icon, letter)) {
+            changes.hide(memory, pane);
+            hid = true;
+        }
+    }
+    hid
 }
 
 /// a pane's children
@@ -319,6 +359,17 @@ fn transform(memory: &mut Memory, node: u32, map: Map, place: &Placement, change
                 slot = Some(at);
                 part
             });
+            // the slot's letter, hidden for the controller's mark drawn over it
+            if part == Some(1) && changes.glyphs {
+                // where the game draws it, from its slot's anchor: a hidden pane's world matrix isn't worked out
+                if let Some(at) = slot {
+                    let ((ax, ay), (dx, dy)) = (ANCHORS[at], LETTERS[at]);
+                    let (x, y) = (ax + dx, ay + dy);
+                    let affine = place.strip(slot);
+                    changes.letters.push((at, affine.xx * x + affine.xy * y + affine.tx, affine.yx * x + affine.yy * y + affine.ty));
+                }
+                changes.hide(memory, node);
+            }
             // the item in a slot moves w/ it, as a layout of its own does
             if part == Some(0) {
                 let affine = place.strip(slot);
@@ -493,6 +544,12 @@ pub struct Menus {
     switch: crate::mm3d_switch::Switch,
     /// whether to, or only stand in for the instructions the hooks took the place of
     pub move_up: bool,
+    /// the letters above the HUD's item buttons hidden while playing
+    pub hide_hud_letters: bool,
+    /// the controller's marks for the strip, read and told back each frame
+    pub glyphs: std::sync::Arc<std::sync::Mutex<Glyphs>>,
+    /// the strip's letters found while drawing this frame
+    letters: [Option<(f32, f32)>; 4],
     /// set while the bottom screen shows nothing the player needs: its menu went up to the top one,
     /// or it shows the gameplay touch panel, as it does on the way into a menu
     pub shown: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -529,6 +586,10 @@ impl Default for Menus {
             place: Placement::default(),
             switch: Default::default(),
             move_up: true,
+            hide_hud_letters: true,
+            // ZAKURO_MM3D_GLYPHS=1 hides the strip's letters w/o a window to draw the marks, to see where they'd go
+            glyphs: std::sync::Arc::new(std::sync::Mutex::new(Glyphs { on: std::env::var_os("ZAKURO_MM3D_GLYPHS").is_some(), slots: [None; 4] })),
+            letters: [None; 4],
             shown: Default::default(),
             page_shown: Default::default(),
             up: false,
@@ -675,8 +736,12 @@ impl Menus {
                 }
             }
         }
+        if self.hide_hud_letters && layout_named(memory, layout, "Hud2") {
+            let mut changes = Changes::default();
+            return hide_item_letters(memory, layout, &mut changes).then_some(changes);
+        }
         let page = &self.current(memory)?;
-        let mut changes = Changes::default();
+        let mut changes = Changes { glyphs: self.glyphs.lock().is_ok_and(|glyphs| glyphs.on), ..Changes::default() };
         if self.screen == Self::backdrop_screen(page) && layout == page.backdrop && self.moved.contains(&layout) {
             let mut place = self.place.backdrop();
             if page.gear.is_some() {
@@ -866,6 +931,14 @@ impl GuestHooks for Menus {
                             self.log_queues(memory, manager);
                         }
                         self.bring_up(memory, manager);
+                        // the letters the last frame drew, told to the window's marks
+                        if let Ok(mut glyphs) = self.glyphs.lock() {
+                            let slots = std::mem::take(&mut self.letters);
+                            if slots != glyphs.slots {
+                                log::debug!("the strip's letters at {slots:?}");
+                            }
+                            glyphs.slots = slots;
+                        }
                     }
                     BOTTOM_UI if self.up => self.leave_bottom(memory, manager),
                     _ => {}
@@ -876,6 +949,11 @@ impl GuestHooks for Menus {
                 regs[2] = layout.wrapping_add(8);
                 let changes = if self.move_up { self.prepare(memory, layout) } else { None };
                 let changes = changes.unwrap_or_default();
+                for &(slot, x, y) in &changes.letters {
+                    if let Some(letter) = self.letters.get_mut(slot) {
+                        *letter = Some((x, y));
+                    }
+                }
                 changes.apply(memory);
                 self.drawing.push(changes.writes);
             }
@@ -1039,6 +1117,24 @@ impl Menus {
 }
 
 /// a layout's nodes, w/ each one's place in its world matrix, for finding parts (trace only)
+/// the root pane of the layout a part embeds, as the game finds it: its own, or its owner's by the part's index
+fn embedded_root(memory: &mut Memory, node: u32) -> Option<u32> {
+    let (embedded, group) = (memory.peek32(node + 0x20), memory.peek32(node + 0x24));
+    if embedded != 0 {
+        return valid(embedded).map(|embedded| embedded + 8);
+    }
+    let index = group & 0xffff;
+    if index == 0xffff {
+        return None;
+    }
+    let owner = valid(memory.peek32(node + 4))?;
+    let (count, list) = (memory.peek32(owner + 0x148), memory.peek32(owner + 0x144));
+    if count == 0 || count > 1024 || index >= count {
+        return None;
+    }
+    valid(memory.peek32(valid(list)? + 4 * index)).map(|target| target + 4)
+}
+
 fn dump_tree(memory: &mut Memory, layout: u32) {
     fn name(memory: &mut Memory, node: u32) -> String {
         let at = memory.peek32(node + 0x10);
@@ -1048,12 +1144,26 @@ fn dump_tree(memory: &mut Memory, layout: u32) {
         for kid in children(memory, node).unwrap_or_default() {
             let (x, y) = (f32::from_bits(memory.peek32(kid + 0xec)), f32::from_bits(memory.peek32(kid + 0xfc)));
             out.push(format!("{}{} ({x:.0},{y:.0})", "  ".repeat(depth), name(memory, kid)));
-            if depth < 3 {
+            // a part embedding another layout, that layout's panes under it (DekUI's EmbeddedRoot)
+            if depth < 6 {
+                if let Some(root) = embedded_root(memory, kid) {
+                    out.push(format!("{}[embedded {root:08X}]", "  ".repeat(depth + 1)));
+                    walk(memory, root, depth + 2, out);
+                }
+            }
+            if depth < 6 {
                 walk(memory, kid, depth + 1, out);
             }
         }
     }
     let mut out = Vec::new();
     walk(memory, layout + 8, 0, &mut out);
+    // and every pane the layout has, its own list, embedded parts' panes too
+    let (list, count) = (memory.peek32(layout + 0x154), memory.peek32(layout + 0x158));
+    if count <= 1024 && valid(list).is_some() {
+        let nodes: Vec<u32> = (0..count).map(|i| memory.peek32(list + i * 4)).filter(|&node| valid(node).is_some()).collect();
+        let names: Vec<String> = nodes.into_iter().map(|node| name(memory, node)).collect();
+        out.push(format!("panes: {}", names.join(" ")));
+    }
     log::trace!("tree of {layout:08X}:\n{}", out.join("\n"));
 }

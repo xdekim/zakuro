@@ -114,6 +114,17 @@ impl Gamepads {
         pressed
     }
 
+    /// is a PlayStation controller connected, a DualSense or a DualShock, by Sony's id or its name
+    pub fn playstation(&self) -> bool {
+        self.gilrs.as_ref().is_some_and(|gilrs| {
+            gilrs.gamepads().any(|(_, pad)| {
+                let name = pad.name().to_ascii_lowercase();
+                pad.vendor_id() == Some(crate::pro_controller::SONY)
+                    || ["dualsense", "dualshock", "ps5 controller", "ps4 controller", "ps3 controller"].iter().any(|kind| name.contains(kind))
+            })
+        })
+    }
+
     /// does a controller hold button down
     pub fn holding(&self, button: Button) -> bool {
         let reports = self.pro.reports();

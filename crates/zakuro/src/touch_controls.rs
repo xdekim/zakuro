@@ -35,6 +35,19 @@ struct Raw {
     menu_layout: Option<Screens>,
     auto_menu: Option<String>,
     menus_on_top: bool,
+    button_glyphs: ButtonGlyphs,
+}
+
+/// the marks a game's own drawn hints for buttons get (the menus the hooks draw)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ButtonGlyphs {
+    /// a PlayStation controller's shapes while one is connected, the game's letters otherwise
+    #[default]
+    Auto,
+    Playstation,
+    /// the game's own letters
+    Letters,
 }
 
 /// what a game's controls do w/ the bottom screen
@@ -54,6 +67,7 @@ pub struct TouchControls {
     /// a game patched to call the host while drawing its menus draws its bottom screen's on the top one (see mm3d_menus),
     /// rather than the window showing both screens for them
     pub menus_on_top: bool,
+    pub button_glyphs: ButtonGlyphs,
 }
 
 /// games whose memory says when they're in a menu
@@ -184,7 +198,7 @@ pub fn parse(text: &str, key: &str) -> Option<TouchControls> {
         }
         found
     });
-    Some(TouchControls { touch, toggle, menu_layout: raw.menu_layout.unwrap_or(Screens::SideBySide), chords, menu_chords, auto_menu, menus_on_top: raw.menus_on_top })
+    Some(TouchControls { touch, toggle, menu_layout: raw.menu_layout.unwrap_or(Screens::SideBySide), chords, menu_chords, auto_menu, menus_on_top: raw.menus_on_top, button_glyphs: raw.button_glyphs })
 }
 
 /// the controls for the game w/ that settings key, read from the folder settings.toml is in

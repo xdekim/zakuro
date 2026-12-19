@@ -1347,13 +1347,123 @@ fn pause_tabs(painter: &egui::Painter, top: egui::Rect, selected: usize, all: bo
 
 /// a game menu's hint bar along the bottom of the top screen, its right part, where the screen is in the window
 /// (in points); each hint a button's mark and what it does
-pub fn hint_bar(ctx: &egui::Context, top: egui::Rect, hints: &[(&str, &str)], next: Option<(&str, &str, bool)>, tabs: Option<(usize, bool)>) {
+/// what the pause pages' overlay draws: the hints along the bottom, the next page's, the tabs the game doesn't,
+/// and the controller's marks in the place of the strip's letters
+pub struct HintBar {
+    /// the top screen in the window
+    pub top: egui::Rect,
+    pub hints: &'static [(&'static str, &'static str)],
+    pub next: Option<(&'static str, &'static str, bool)>,
+    pub tabs: Option<(usize, bool)>,
+    /// a PlayStation controller's marks, when they stand in for the game's letters
+    pub glyphs: Option<crate::mm3d_menus::Glyphs>,
+}
+
+/// a PlayStation controller's face buttons, by the console's button each is bound to (see the pad settings)
+#[derive(Clone, Copy)]
+enum Face {
+    Triangle,
+    Circle,
+    Cross,
+    Square,
+}
+
+fn face(mark: &str) -> Option<Face> {
+    match mark {
+        "A" => Some(Face::Circle),
+        "B" => Some(Face::Cross),
+        "X" => Some(Face::Triangle),
+        "Y" => Some(Face::Square),
+        _ => None,
+    }
+}
+
+/// a shoulder button's name on a PlayStation controller
+fn shoulder(mark: &str) -> &str {
+    match mark {
+        "L" => "L1",
+        "R" => "R1",
+        "ZL" => "L2",
+        "ZR" => "R2",
+        "L/R" => "L1/R1",
+        other => other,
+    }
+}
+
+/// a face button's shape in its color, on a dark disc filling rect's height
+fn face_mark(painter: &egui::Painter, rect: egui::Rect, face: Face) {
+    let center = rect.center();
+    let radius = rect.height() / 2.0;
+    painter.circle_filled(center, radius, Color32::from_gray(28));
+    let size = radius * 0.52;
+    let line = (radius * 0.2).max(1.0);
+    match face {
+        Face::Triangle => {
+            let color = Color32::from_rgb(64, 226, 170);
+            let points = [0.0f32, 120.0, 240.0].map(|degrees| {
+                let angle = (degrees - 90.0).to_radians();
+                center + Vec2::new(angle.cos(), angle.sin()) * size * 1.1 + Vec2::new(0.0, size * 0.12)
+            });
+            painter.add(egui::Shape::closed_line(points.to_vec(), egui::Stroke::new(line, color)));
+        }
+        Face::Circle => {
+            painter.circle_stroke(center, size, egui::Stroke::new(line, Color32::from_rgb(255, 102, 110)));
+        }
+        Face::Cross => {
+            let stroke = egui::Stroke::new(line, Color32::from_rgb(124, 178, 240));
+            painter.line_segment([center + Vec2::new(-size, -size), center + Vec2::new(size, size)], stroke);
+            painter.line_segment([center + Vec2::new(-size, size), center + Vec2::new(size, -size)], stroke);
+        }
+        Face::Square => {
+            let square = egui::Rect::from_center_size(center, Vec2::splat(size * 1.7));
+            painter.rect_stroke(square, 0.0, egui::Stroke::new(line, Color32::from_rgb(236, 150, 210)), egui::StrokeKind::Middle);
+        }
+    }
+}
+
+/// a button's mark, a controller's shape or a name on a light plate, its width for the height
+fn mark_width(painter: &egui::Painter, mark: &str, glyphs: bool, font: &egui::FontId, height: f32) -> f32 {
+    if glyphs && face(mark).is_some() {
+        return height;
+    }
+    let shown = if glyphs { shoulder(mark) } else { mark };
+    let galley = painter.layout_no_wrap(shown.to_owned(), font.clone(), Color32::from_gray(40));
+    (galley.size().x + height * 0.4).max(height)
+}
+
+fn draw_mark(painter: &egui::Painter, rect: egui::Rect, mark: &str, glyphs: bool, font: &egui::FontId) {
+    if let Some(face) = face(mark).filter(|_| glyphs) {
+        face_mark(painter, rect, face);
+        return;
+    }
+    let shown = if glyphs { shoulder(mark) } else { mark };
+    let galley = painter.layout_no_wrap(shown.to_owned(), font.clone(), Color32::from_gray(40));
+    painter.rect_filled(rect, rect.height() / 2.0, Color32::from_gray(225));
+    painter.galley(rect.center() - galley.size() / 2.0, galley, Color32::from_gray(40));
+}
+
+pub fn hint_bar(ctx: &egui::Context, bar: &HintBar) {
+    let (top, hints, next, tabs) = (bar.top, bar.hints, bar.next, bar.tabs);
+    let glyphs = bar.glyphs.is_some();
     // in the top screen's own pixels, 400 by 240
     let unit = top.height() / 240.0;
     let at = |x: f32, y: f32| top.min + Vec2::new(x * unit, y * unit);
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("hint bar")));
     if let Some((selected, all)) = tabs {
         pause_tabs(&painter, top, selected, all);
+    }
+    // the strip's slots' marks where the game's I, X, Y and II were
+    if let Some(strip) = bar.glyphs {
+        let font = egui::FontId::proportional(5.5 * unit);
+        let height = 8.0 * unit;
+        for (slot, place) in strip.slots.iter().enumerate() {
+            let Some((x, y)) = *place else { continue };
+            let mark = ["ZR", "X", "Y", "ZR"][slot];
+            // I and II are the trigger chords L2 and R2 (see touch_controls.toml)
+            let mark = if slot == 0 { "L2" } else if slot == 3 { "R2" } else { mark };
+            let width = mark_width(&painter, mark, true, &font, height);
+            draw_mark(&painter, egui::Rect::from_center_size(at(x, y), Vec2::new(width, height)), mark, true, &font);
+        }
     }
     let band = egui::Rect::from_min_max(at(152.0, 222.0), at(top.width() / unit, 240.0));
     let (dark, clear) = (Color32::from_black_alpha(150), Color32::from_black_alpha(0));
@@ -1367,10 +1477,14 @@ pub fn hint_bar(ctx: &egui::Context, top: egui::Rect, hints: &[(&str, &str)], ne
     painter.add(mesh);
     // the row fits right of the panel, smaller if it must
     let fit = |size: f32| {
-        let words: f32 = hints.iter().map(|(mark, what)| {
-            let width = |text: &str, size: f32| painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(size * unit), Color32::WHITE).size().x;
-            width(what, size) + width(mark, size * 0.8) + 9.0 * size / 6.5 * unit
-        }).sum();
+        let mark_font = egui::FontId::proportional(size * 0.8 * unit);
+        let words: f32 = hints
+            .iter()
+            .map(|(mark, what)| {
+                let width = painter.layout_no_wrap((*what).to_owned(), egui::FontId::proportional(size * unit), Color32::WHITE).size().x;
+                width + mark_width(&painter, mark, glyphs, &mark_font, 7.5 * size / 6.5 * unit) + 2.0 * size / 6.5 * unit
+            })
+            .sum();
         words + 8.0 * size / 6.5 * unit * (hints.len().max(1) - 1) as f32
     };
     let room = band.width() - 8.0 * unit;
@@ -1379,41 +1493,30 @@ pub fn hint_bar(ctx: &egui::Context, top: egui::Rect, hints: &[(&str, &str)], ne
     let mark_font = egui::FontId::proportional(size * 0.8 * unit);
     let k = size / 6.5;
     let (gap, mark_gap, mark_height) = (8.0 * k * unit, 2.0 * k * unit, 7.5 * k * unit);
-    // laid out once to measure, then centred under the scene
-    let laid: Vec<_> = hints
-        .iter()
-        .map(|(mark, what)| {
-            let mark = painter.layout_no_wrap((*mark).to_owned(), mark_font.clone(), Color32::from_gray(40));
-            let what = painter.layout_no_wrap((*what).to_owned(), font.clone(), Color32::from_gray(235));
-            (mark, what)
-        })
-        .collect();
-    let mark_width = |mark: &egui::Galley| (mark.size().x + 3.0 * k * unit).max(mark_height);
+    let marks_width = |mark: &str| mark_width(&painter, mark, glyphs, &mark_font, mark_height);
     // the next page's, a mark and its name in a dark plate
     if let Some((mark, what, right)) = next {
-        let mark = painter.layout_no_wrap(mark.to_owned(), mark_font.clone(), Color32::from_gray(40));
         let what = painter.layout_no_wrap(what.to_owned(), font.clone(), Color32::from_gray(235));
         let pad = 3.0 * unit;
-        let size = Vec2::new(pad + mark_width(&mark) + mark_gap + what.size().x + pad, mark_height + 2.0 * pad);
+        let size = Vec2::new(pad + marks_width(mark) + mark_gap + what.size().x + pad, mark_height + 2.0 * pad);
         let plate = if right {
             egui::Rect::from_min_size(egui::pos2(top.right() - size.x - 4.0 * unit, at(0.0, 40.0).y), size)
         } else {
             egui::Rect::from_min_size(at(4.0, 240.0 - 4.0) - Vec2::new(0.0, size.y), size)
         };
         painter.rect_filled(plate, size.y / 2.0, Color32::from_black_alpha(150));
-        let rect = egui::Rect::from_min_size(plate.min + Vec2::new(pad, pad), Vec2::new(mark_width(&mark), mark_height));
-        painter.rect_filled(rect, mark_height / 2.0, Color32::from_gray(225));
-        painter.galley(rect.center() - mark.size() / 2.0, mark, Color32::from_gray(40));
+        let rect = egui::Rect::from_min_size(plate.min + Vec2::new(pad, pad), Vec2::new(marks_width(mark), mark_height));
+        draw_mark(&painter, rect, mark, glyphs, &mark_font);
         painter.galley(egui::pos2(rect.right() + mark_gap, plate.center().y - what.size().y / 2.0), what, Color32::from_gray(235));
     }
-    let width: f32 = laid.iter().map(|(mark, what)| mark_width(mark) + mark_gap + what.size().x).sum::<f32>() + gap * (laid.len().max(1) - 1) as f32;
+    let laid: Vec<_> = hints.iter().map(|(mark, what)| (*mark, painter.layout_no_wrap((*what).to_owned(), font.clone(), Color32::from_gray(235)))).collect();
+    let width: f32 = laid.iter().map(|(mark, what)| marks_width(mark) + mark_gap + what.size().x).sum::<f32>() + gap * (laid.len().max(1) - 1) as f32;
+    // centred under the scene
     let mut x = band.center().x - width / 2.0;
     let y = at(0.0, 232.0).y;
     for (mark, what) in laid {
-        let size = Vec2::new(mark_width(&mark), mark_height);
-        let rect = egui::Rect::from_min_size(egui::pos2(x, y - size.y / 2.0), size);
-        painter.rect_filled(rect, size.y / 2.0, Color32::from_gray(225));
-        painter.galley(rect.center() - mark.size() / 2.0, mark, Color32::from_gray(40));
+        let rect = egui::Rect::from_min_size(egui::pos2(x, y - mark_height / 2.0), Vec2::new(marks_width(mark), mark_height));
+        draw_mark(&painter, rect, mark, glyphs, &mark_font);
         x = rect.right() + mark_gap;
         painter.galley(egui::pos2(x, y - what.size().y / 2.0), what.clone(), Color32::from_gray(235));
         x += what.size().x + gap;

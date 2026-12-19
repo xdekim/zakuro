@@ -103,6 +103,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         menu_follower: touch_controls::MenuFollower::default(),
         menus_on_top: None,
         mm3d_pages: None,
+        mm3d_glyphs: None,
         scale: options.scale.unwrap_or(settings.scale).max(1),
         layout: settings.layout,
         orientation: settings.orientation,
@@ -497,6 +498,8 @@ struct App {
     menus_on_top: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Majora's Mask 3D's pause pages gone thru w/ L and R
     mm3d_pages: Option<mm3d_pages::Pages>,
+    /// the controller's marks for the pause strip, shared w/ the menu hooks
+    mm3d_glyphs: Option<std::sync::Arc<std::sync::Mutex<mm3d_menus::Glyphs>>>,
     audio: Option<audio::Audio>,
     /// the window's size, times the console's
     scale: u32,
@@ -794,6 +797,7 @@ impl App {
         self.menu_follower = touch_controls::MenuFollower::default();
         self.menus_on_top = None;
         self.mm3d_pages = None;
+        self.mm3d_glyphs = None;
         let started = self.start_game(path);
         // Majora's Mask 3D patched for its menus on the top screen gets the hooks the patch calls
         if let Some(game) = self.game.as_mut().filter(|_| started.is_ok()) {
@@ -806,6 +810,7 @@ impl App {
                 if on_top {
                     self.menus_on_top = Some(menus.shown.clone());
                     self.mm3d_pages = Some(mm3d_pages::Pages::new(menus.page_shown.clone()));
+                    self.mm3d_glyphs = Some(menus.glyphs.clone());
                 }
                 game.system.guest_hooks = Some(Box::new(menus));
             }
@@ -1815,7 +1820,18 @@ impl App {
     /// the menus, and the actions they asked for, done
     /// where the top screen is in the window, in points, and the hints for the Majora's Mask 3D pause page it shows
     #[allow(clippy::type_complexity)]
-    fn hint_bar(&self) -> Option<(egui::Rect, &'static [(&'static str, &'static str)], Option<(&'static str, &'static str, bool)>, Option<(usize, bool)>)> {
+    fn hint_bar(&self) -> Option<menus::HintBar> {
+        // the controller's marks or the game's letters, told to the hooks before the strip draws
+        let glyphs = self.mm3d_glyphs.as_ref().and_then(|shared| {
+            let on = match self.gamepads.touch_controls().map(|controls| controls.button_glyphs).unwrap_or_default() {
+                touch_controls::ButtonGlyphs::Auto => self.gamepads.playstation(),
+                touch_controls::ButtonGlyphs::Playstation => true,
+                touch_controls::ButtonGlyphs::Letters => false,
+            };
+            let mut glyphs = shared.lock().ok()?;
+            glyphs.on = on;
+            Some(*glyphs)
+        });
         let pages = self.mm3d_pages.as_ref()?;
         let shown = self.menus_on_top.as_ref()?.load(std::sync::atomic::Ordering::Relaxed);
         let page = mm3d_pages::Page::from_u8(pages.page.load(std::sync::atomic::Ordering::Relaxed));
@@ -1828,7 +1844,13 @@ impl App {
         let top = top?;
         let scale = window.scale_factor() as f32;
         let rect = egui::Rect::from_min_size(egui::pos2(top.x / scale, top.y / scale), egui::vec2(top.width / scale, top.height / scale));
-        Some((rect, mm3d_pages::hints(page), mm3d_pages::next_page(page), mm3d_pages::tabs(page)))
+        Some(menus::HintBar {
+            top: rect,
+            hints: mm3d_pages::hints(page),
+            next: mm3d_pages::next_page(page),
+            tabs: mm3d_pages::tabs(page),
+            glyphs: glyphs.filter(|glyphs| glyphs.on),
+        })
     }
 
     fn interface(&mut self, event_loop: &ActiveEventLoop) -> Overlay {
@@ -1869,8 +1891,8 @@ impl App {
                     if let Some(text) = &corner {
                         menus::corner(ui.ctx(), text);
                     }
-                    if let Some((top, hints, next, tabs)) = hint_bar {
-                        menus::hint_bar(ui.ctx(), top, hints, next, tabs);
+                    if let Some(bar) = hint_bar.as_ref() {
+                        menus::hint_bar(ui.ctx(), bar);
                     }
                 }
                 None => actions.extend(menus.library(ui, library, settings, jobs, waiting)),
