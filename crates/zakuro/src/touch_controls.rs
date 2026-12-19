@@ -34,6 +34,7 @@ struct Raw {
     toggle: Option<String>,
     menu_layout: Option<Screens>,
     auto_menu: Option<String>,
+    menus_on_top: bool,
 }
 
 /// what a game's controls do w/ the bottom screen
@@ -50,6 +51,9 @@ pub struct TouchControls {
     pub menu_chords: Vec<(Button, PadState)>,
     /// how to tell from the game's memory that it shows a menu, which switches to menu_layout on its own
     pub auto_menu: Option<MenuWatch>,
+    /// a game patched to call the host while drawing its menus draws its bottom screen's on the top one (see mm3d_menus),
+    /// rather than the window showing both screens for them
+    pub menus_on_top: bool,
 }
 
 /// games whose memory says when they're in a menu
@@ -180,7 +184,7 @@ pub fn parse(text: &str, key: &str) -> Option<TouchControls> {
         }
         found
     });
-    Some(TouchControls { touch, toggle, menu_layout: raw.menu_layout.unwrap_or(Screens::SideBySide), chords, menu_chords, auto_menu })
+    Some(TouchControls { touch, toggle, menu_layout: raw.menu_layout.unwrap_or(Screens::SideBySide), chords, menu_chords, auto_menu, menus_on_top: raw.menus_on_top })
 }
 
 /// the controls for the game w/ that settings key, read from the folder settings.toml is in
