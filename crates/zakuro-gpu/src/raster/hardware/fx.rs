@@ -60,6 +60,9 @@ unsafe fn zakuro_fx_run(_: *mut c_void, _: *mut c_void, _: *mut c_void, _: *mut 
     -1
 }
 
+/// the top screen's width, the rows of the buffers it's shown from
+const TOP_SCREEN_WIDTH: u32 = 400;
+
 /// the draws w/ a depth buffer into a buffer b4 one w/o is the HUD's, not the sky's, see is_ui
 const WORLD_DRAWS: u32 = 8;
 
@@ -389,7 +392,9 @@ impl Hardware {
     /// like it when the source has the motion pass's, constants as dispatch_transfer had them
     /// false when frame generation is off
     pub(super) fn fx_display(&mut self, source: usize, target: usize, constants: &[i32; 12]) -> Result<bool, String> {
-        if !self.generates() || !self.direct {
+        // the top screen's only, 400 wide (the buffer's rows), the bottom's 320: a game's touch screen hardly moves,
+        // and a second MetalFX run each refresh in between left too little of it for the game
+        if !self.generates() || !self.direct || self.surfaces[target].height < TOP_SCREEN_WIDTH {
             return Ok(false);
         }
         let Some(upright) = self.surfaces[target].upright.as_ref().map(|upright| upright.image.image) else {
