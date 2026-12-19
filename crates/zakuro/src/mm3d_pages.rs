@@ -152,3 +152,13 @@ impl Pages {
         input
     }
 }
+
+/// the buttons a page takes, and what each does, for the hint bar under it
+pub fn hints(page: Page) -> &'static [(&'static str, &'static str)] {
+    match page {
+        Page::Items | Page::Masks => &[("L/R", "Change tab"), ("A", "Choose"), ("B", "Return"), ("ZL", "Equip to I"), ("ZR", "Equip to II")],
+        Page::Gear => &[("L/R", "Change tab"), ("A", "Choose"), ("B", "Return")],
+        Page::Map => &[("L", "Items"), ("X", "Zoom in"), ("B", "Return")],
+        Page::None => &[],
+    }
+}

@@ -1794,6 +1794,23 @@ impl App {
     }
 
     /// the menus, and the actions they asked for, done
+    /// where the top screen is in the window, in points, and the hints for the Majora's Mask 3D pause page it shows
+    fn hint_bar(&self) -> Option<(egui::Rect, &'static [(&'static str, &'static str)])> {
+        let pages = self.mm3d_pages.as_ref()?;
+        let shown = self.menus_on_top.as_ref()?.load(std::sync::atomic::Ordering::Relaxed);
+        let page = mm3d_pages::Page::from_u8(pages.page.load(std::sync::atomic::Ordering::Relaxed));
+        if !shown || page == mm3d_pages::Page::None || self.menus.menu_open {
+            return None;
+        }
+        let window = self.window.as_ref()?;
+        let size = window.inner_size();
+        let (top, _) = layout(size.width, size.height, self.layout.screens(), self.orientation.screen_orientation(), self.top_shape.width(), self.active.integer_scale);
+        let top = top?;
+        let scale = window.scale_factor() as f32;
+        let rect = egui::Rect::from_min_size(egui::pos2(top.x / scale, top.y / scale), egui::vec2(top.width / scale, top.height / scale));
+        Some((rect, mm3d_pages::hints(page)))
+    }
+
     fn interface(&mut self, event_loop: &ActiveEventLoop) -> Overlay {
         // when the chosen slot was saved to, while the menu shows it
         let saved = self
@@ -1804,6 +1821,7 @@ impl App {
             .and_then(|path| std::fs::metadata(path).ok()?.modified().ok())
             .map(ago);
         let program_id = self.program_id();
+        let hint_bar = self.hint_bar();
         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
         let show_fps = self.settings.show_fps;
         let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, game.system.recompiled.is_some()));
@@ -1830,6 +1848,9 @@ impl App {
                     actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *recompiled, fast, jobs, waiting.len(), saved.as_deref()));
                     if let Some(text) = &corner {
                         menus::corner(ui.ctx(), text);
+                    }
+                    if let Some((top, hints)) = hint_bar {
+                        menus::hint_bar(ui.ctx(), top, hints);
                     }
                 }
                 None => actions.extend(menus.library(ui, library, settings, jobs, waiting)),

@@ -1303,3 +1303,47 @@ mod tests {
         assert_eq!(key_name(KeyCode::Enter), "Enter");
     }
 }
+
+/// a game menu's hint bar along the bottom of the top screen, its right part, where the screen is in the window
+/// (in points); each hint a button's mark and what it does
+pub fn hint_bar(ctx: &egui::Context, top: egui::Rect, hints: &[(&str, &str)]) {
+    // in the top screen's own pixels, 400 by 240
+    let unit = top.height() / 240.0;
+    let at = |x: f32, y: f32| top.min + Vec2::new(x * unit, y * unit);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("hint bar")));
+    let band = egui::Rect::from_min_max(at(150.0, 214.0), at(top.width() / unit, 240.0));
+    let (dark, clear) = (Color32::from_black_alpha(150), Color32::from_black_alpha(0));
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(band.left_top(), clear);
+    mesh.colored_vertex(band.right_top(), clear);
+    mesh.colored_vertex(band.right_bottom(), dark);
+    mesh.colored_vertex(band.left_bottom(), dark);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(mesh);
+    let font = egui::FontId::proportional(9.5 * unit);
+    let mark_font = egui::FontId::proportional(7.5 * unit);
+    let (gap, mark_gap, mark_height) = (12.0 * unit, 3.0 * unit, 10.5 * unit);
+    // laid out once to measure, then centred under the scene
+    let laid: Vec<_> = hints
+        .iter()
+        .map(|(mark, what)| {
+            let mark = painter.layout_no_wrap((*mark).to_owned(), mark_font.clone(), Color32::from_gray(40));
+            let what = painter.layout_no_wrap((*what).to_owned(), font.clone(), Color32::from_gray(235));
+            (mark, what)
+        })
+        .collect();
+    let mark_width = |mark: &egui::Galley| (mark.size().x + 4.0 * unit).max(mark_height);
+    let width: f32 = laid.iter().map(|(mark, what)| mark_width(mark) + mark_gap + what.size().x).sum::<f32>() + gap * (laid.len().max(1) - 1) as f32;
+    let mut x = band.center().x - width / 2.0;
+    let y = at(0.0, 228.0).y;
+    for (mark, what) in laid {
+        let size = Vec2::new(mark_width(&mark), mark_height);
+        let rect = egui::Rect::from_min_size(egui::pos2(x, y - size.y / 2.0), size);
+        painter.rect_filled(rect, size.y / 2.0, Color32::from_gray(225));
+        painter.galley(rect.center() - mark.size() / 2.0, mark, Color32::from_gray(40));
+        x = rect.right() + mark_gap;
+        painter.galley(egui::pos2(x, y - what.size().y / 2.0), what.clone(), Color32::from_gray(235));
+        x += what.size().x + gap;
+    }
+}

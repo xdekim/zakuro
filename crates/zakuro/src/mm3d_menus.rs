@@ -24,6 +24,8 @@ pub const SCENE_COPY: (u32, u32, u32) = (0x00FF_FFE5, 0x0012_0648, 0xE087_0108);
 /// where the Gear page opens, r0 the page, and closes
 pub const GEAR_OPEN: (u32, u32, u32) = (0x00FF_FFE6, 0x005A_6B44, 0xE1A0_4000); // mov r4, r0
 pub const GEAR_CLOSE: (u32, u32, u32) = (0x00FF_FFE7, 0x005A_5FC8, 0xE1A0_5000); // mov r5, r0
+/// how far Gear's backdrop is lowered to clear the title bar it's drawn over
+const GEAR_BACKDROP_DROP: f32 = 31.0;
 /// every hook the code's patched w/
 pub const HOOKS: [(u32, u32, u32); 12] =
     [CAPTURE, DRAW_SCREEN, BEGIN_LAYOUT, END_LAYOUT, PAGE_OPEN, PAGE_CLOSE, MODELS, MODEL_BEGIN, MODEL_END, SCENE_COPY, GEAR_OPEN, GEAR_CLOSE];
@@ -544,10 +546,25 @@ impl Default for Menus {
 
 impl Menus {
     /// puts a queue back like the game left it, once its screen's drawn
+    /// puts back the queue changed for the screen just drawn, keeping what the game added to it meanwhile:
+    /// drawing a page can show its description, which joins the queue then
     fn restore_queue(&mut self, memory: &mut Memory) {
-        if let Some((queue, buckets)) = self.added.take() {
-            write_queue(memory, queue, &buckets);
+        let Some((at, before)) = self.added.take() else { return };
+        let Some(now) = queue(memory, at) else {
+            write_queue(memory, at, &before);
+            return;
+        };
+        let mut restored = before.clone();
+        for (priority, bucket) in now.iter().enumerate() {
+            for &layout in bucket {
+                let ours = self.moved.contains(&layout);
+                let known = before.iter().flatten().any(|&had| had == layout);
+                if !ours && !known && restored[priority].len() < 32 {
+                    restored[priority].push(layout);
+                }
+            }
         }
+        write_queue(memory, at, &restored);
     }
 
     fn queues(memory: &mut Memory, manager: u32, from: u32, to: u32) -> Option<(u32, [Vec<u32>; 16], u32, [Vec<u32>; 16])> {
@@ -575,11 +592,18 @@ impl Menus {
         for bucket in bottom.iter_mut() {
             bucket.retain(|&layout| layout != page.backdrop);
         }
-        let mut moved = top.clone();
-        moved[15].push(page.backdrop);
         write_queue(memory, bottom_at, &bottom);
+        let mut moved = top.clone();
+        if page.gear.is_some() {
+            moved[0].push(page.backdrop);
+        } else {
+            moved[15].push(page.backdrop);
+        }
         write_queue(memory, top_at, &moved);
-        self.added = Some((top_at, top));
+        // the queue's as it was b4 any change this frame
+        if !self.added.as_ref().is_some_and(|(at, _)| *at == top_at) {
+            self.added = Some((top_at, top));
+        }
         self.moved.push(page.backdrop);
     }
 
@@ -629,11 +653,11 @@ impl Menus {
         }
     }
 
-    /// the screen the bottom's backdrop goes behind: Items and Masks draw the paused scene as a picture over the first,
-    /// Gear keeps the scene live, drawn in the first, so it goes in the next
+    /// the screen the bottom's backdrop goes in: Items and Masks draw the paused scene as a picture in the first,
+    /// Gear keeps the scene live, so it goes after the title bar in the top's HUD, lowered below the bar
     fn backdrop_screen(page: &Page) -> u32 {
         if page.gear.is_some() {
-            TOP_BACKDROP + 1
+            TOP_BACKDROP + 2
         } else {
             TOP_BACKDROP
         }
@@ -644,7 +668,12 @@ impl Menus {
         let page = &self.current(memory)?;
         let mut changes = Changes::default();
         if self.screen == Self::backdrop_screen(page) && layout == page.backdrop && self.moved.contains(&layout) {
-            return transform(memory, layout + 8, Map::Plain(self.place.backdrop()), &self.place, &mut changes, 0).then_some(changes);
+            let mut place = self.place.backdrop();
+            if page.gear.is_some() {
+                // drawn after the title bar, so below it
+                place.ty += GEAR_BACKDROP_DROP;
+            }
+            return transform(memory, layout + 8, Map::Plain(place), &self.place, &mut changes, 0).then_some(changes);
         }
         if !self.moved.contains(&page.panel) {
             return None;
@@ -800,6 +829,9 @@ impl GuestHooks for Menus {
                 self.restore_queue(memory);
                 self.screen = screen;
                 if !self.move_up {
+                    if screen == TOP_UI && log::log_enabled!(log::Level::Debug) {
+                        self.log_queues(memory, manager);
+                    }
                     return true;
                 }
                 match screen {
@@ -813,12 +845,12 @@ impl GuestHooks for Menus {
                             self.backdrop_up(memory, manager, screen);
                         }
                     }
-                    1 if self.current(memory).is_some_and(|page| Self::backdrop_screen(&page) == screen) => self.backdrop_up(memory, manager, screen),
+                    1 | 2 if self.current(memory).is_some_and(|page| Self::backdrop_screen(&page) == screen) => self.backdrop_up(memory, manager, screen),
                     TOP_UI => {
                         if log::log_enabled!(log::Level::Debug) {
                             self.log_queues(memory, manager);
                         }
-                        self.bring_up(memory, manager)
+                        self.bring_up(memory, manager);
                     }
                     BOTTOM_UI if self.up => self.leave_bottom(memory, manager),
                     _ => {}
@@ -848,12 +880,18 @@ impl GuestHooks for Menus {
                 regs[4] = regs[0];
                 if self.move_up {
                     self.gear = Page::read_gear(memory, regs[0]);
+                    // its item's model moves like Items' does
+                    let context = if valid(regs[1]).is_some() { memory.peek32(regs[1] + 4) } else { 0 };
+                    self.model_page = (self.gear.is_some() && valid(context).is_some()).then_some((regs[0], context));
                 }
             }
             n if n == GEAR_CLOSE.0 => {
                 regs[5] = regs[0];
                 if self.gear.as_ref().is_some_and(|gear| gear.gear == Some(regs[0])) {
                     self.gear = None;
+                }
+                if self.model_page.is_some_and(|(page, _)| page == regs[0]) {
+                    self.model_page = None;
                 }
             }
             n if n == PAGE_CLOSE.0 => {
