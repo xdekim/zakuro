@@ -176,9 +176,10 @@ impl Interpolation {
         // NaN and infinity compare false and jump
         // a translation (a row's last component) measured against the farthest the draw's rows place it, not its own size:
         // one that crosses zero while the camera turns, a model passing in front of it, would jump at its smallest
-        let far = (0..FLOAT_UNIFORMS).filter(|&uniform| placed(uniform)).fold(0.0f32, |far, uniform| {
-            far.max(before[uniform][3].abs()).max(now[uniform][3].abs())
-        });
+        // the nearer of the two: a model taken for another one farther off (a pillar beside the camera for one down the street)
+        // is as far from it as the near one is, and jumps
+        let reach = |uniforms: &Uniforms| (0..FLOAT_UNIFORMS).filter(|&uniform| placed(uniform)).fold(0.0f32, |far, uniform| far.max(uniforms[uniform][3].abs()));
+        let far = reach(before).min(reach(now));
         let jumps = |component: usize, before: f32, now: f32, moved_before: f32| {
             let change = (now - before - moved_before).abs();
             let size = if component == 3 { far } else { before.abs().max(now.abs()) };
@@ -193,9 +194,18 @@ impl Interpolation {
         // a row that places the vertices and moved all of a piece, its translation too, w/o jumping (the camera turning)
         // then a row that jumps on its own is something else the frame changed at once, kept as the frame has it,
         // while the rest moves; a camera cutting elsewhere jumps every row's translation
-        let row_moves = before.iter().zip(now.iter()).zip(moved_before.iter()).enumerate().any(|(uniform, ((before, now), moved_before))| {
-            !shared(uniform) && moves(uniform, before[3], now[3]) && !(0..4).any(|i| moves(uniform, before[i], now[i]) && jumps(i, before[i], now[i], moved_before[i]))
-        });
+        // only one row jumping, and at least two others moving w/o, or it's another model or a cut
+        let row_jumps = |uniform: usize, before: &Vec4, now: &Vec4, moved_before: &Vec4| (0..4).any(|i| moves(uniform, before[i], now[i]) && jumps(i, before[i], now[i], moved_before[i]));
+        let rows = before.iter().zip(now.iter()).zip(moved_before.iter()).enumerate().filter(|&(uniform, _)| !shared(uniform));
+        let (mut jumping_rows, mut moving_rows) = (0, 0);
+        for (uniform, ((before, now), moved_before)) in rows {
+            if row_jumps(uniform, before, now, moved_before) {
+                jumping_rows += 1;
+            } else if moves(uniform, before[3], now[3]) {
+                moving_rows += 1;
+            }
+        }
+        let row_moves = jumping_rows == 1 && moving_rows >= 2;
         let mut torn = false;
         let uniforms = between.iter_mut().zip(before.iter()).zip(now.iter()).zip(moved_before.iter());
         for (uniform, (((out, before), now), moved_before)) in uniforms.enumerate() {
@@ -408,6 +418,7 @@ mod tests {
         for (x, other) in [(0.0, 600.0), (10.0, 610.0), (20.0, 620.0), (30.0, 6.0)] {
             let mut unit = unit(x);
             unit.float_uniforms[1] = [0.0, 1.0, 0.0, other];
+            unit.float_uniforms[2] = [0.0, 0.0, 1.0, 900.0 + x];
             if let Some(between) = interpolation.draw(&registers(3), &unit, None, true) {
                 last = Some((between[0], between[1]));
                 interpolation.give_back(between);
@@ -417,6 +428,25 @@ mod tests {
         let (row, jumped) = last.expect("drawn in between");
         assert_eq!(row, [1.0, 0.0, 0.0, 25.0]);
         assert_eq!(jumped, [0.0, 1.0, 0.0, 6.0]);
+    }
+
+    /// a model beside the camera taken for one far off, the frame b4 drew it farther, isn't drawn in between,
+    /// however far the far one is
+    #[test]
+    fn a_near_model_taken_for_a_far_one_jumps() {
+        let mut interpolation = Interpolation::default();
+        let mut moved = Vec::new();
+        for (x, z) in [(0.0, 1500.0), (2.0, 1500.0), (4.0, 1500.0), (60.0, 40.0)] {
+            let mut unit = unit(x);
+            unit.float_uniforms[2] = [0.0, 0.0, 1.0, z];
+            let between = interpolation.draw(&registers(3), &unit, None, true);
+            moved.push(between.is_some());
+            if let Some(between) = between {
+                interpolation.give_back(between);
+            }
+            interpolation.frame_done();
+        }
+        assert_eq!(moved, [false, true, true, false]);
     }
 
     /// a camera turning and slowing down, the translation of a row crossing zero while the draw's others are far,

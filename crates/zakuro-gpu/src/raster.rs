@@ -2800,6 +2800,112 @@ pub fn draw<M: GpuMemory>(
     vertex_count
 }
 
+/// the part of the screen a triangle covers, past the near plane, as the GPU clips it,
+/// none when it's all in front of the near plane or off the screen
+fn screen_box(corners: [[f32; 4]; 3]) -> Option<[f32; 4]> {
+    // the GPU keeps -w <= z <= 0: z past 0 is nearer than the near plane, cut away
+    let kept = |p: &[f32; 4]| -p[2];
+    let mut polygon: Vec<[f32; 4]> = Vec::with_capacity(4);
+    for i in 0..3 {
+        let (a, b) = (corners[i], corners[(i + 1) % 3]);
+        let (ka, kb) = (kept(&a), kept(&b));
+        if ka >= 0.0 {
+            polygon.push(a);
+        }
+        if (ka >= 0.0) != (kb >= 0.0) {
+            let t = ka / (ka - kb);
+            polygon.push(std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t));
+        }
+    }
+    let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+    for p in polygon.iter().filter(|p| p[3] > 1e-4) {
+        let (x, y) = (p[0] / p[3], p[1] / p[3]);
+        bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
+    }
+    // on the screen only, -1 to 1 each way
+    let bounds = [bounds[0].max(-1.0), bounds[1].max(-1.0), bounds[2].min(1.0), bounds[3].min(1.0)];
+    (bounds[0] < bounds[2] && bounds[1] < bounds[3]).then_some(bounds)
+}
+
+/// how far past the screen the triangles a draw has halfway may reach out of where they were b4 and after, a twentieth of it
+const PAST_BOTH: f32 = 0.1;
+/// how far across the screen a triangle may move in a frame and still be drawn halfway, a third of it
+const SWEEP: f32 = 0.66;
+
+/// does a draw show halfway between two sets of uniforms, the vertex shader's own and before,
+/// a triangle where neither frame has it: a model right beside the camera as it turns sweeps across the screen
+/// in one frame, or its vertices go from in front of the eye to behind it, and halfway it lands where the eye
+/// reads it as a flash (a pillar in the middle of the screen for a frame), better kept where the frame has it
+/// every vertex the draw names, shaded on the CPU w/ each set, then each triangle
+pub(crate) fn crosses_eye<M: GpuMemory>(
+    registers: &[u32],
+    vertex_shader: &mut ShaderUnit,
+    before: &[Vec4; shader::FLOAT_UNIFORMS],
+    fixed_attributes: &[Vec4; 16],
+    memory: &mut M,
+    resources: &mut Resources,
+    indexed: bool,
+) -> bool {
+    let vertex_count = registers[REG_VERTEX_COUNT];
+    if vertex_count == 0 || vertex_count > 0x1_0000 {
+        return false;
+    }
+    let mut scratch = resources.scratch.take().unwrap_or_default();
+    read_indices(registers, memory, &mut scratch, indexed);
+    let _ = scratch.plans.update(registers, fixed_attributes);
+    fetch(registers, memory, &mut scratch, indexed);
+    let inputs = std::mem::take(&mut scratch.inputs);
+    let order: Vec<usize> = match indexed {
+        true => scratch.order.clone(),
+        false => (0..inputs.len()).collect(),
+    };
+    let map = read_output_map(registers);
+    let mask = registers[REG_VS_OUTPUT_MASK];
+    let position = |outputs: [Vec4; shader::OUTPUT_REGISTERS]| {
+        let packed = pack_outputs(&outputs, mask);
+        map.position.map(|(attribute, component)| packed[attribute][component])
+    };
+    let now = shade_with(vertex_shader, &inputs, position);
+    let own = std::mem::replace(&mut *vertex_shader.float_uniforms, *before);
+    let then = shade_with(vertex_shader, &inputs, position);
+    *vertex_shader.float_uniforms = own;
+    scratch.inputs = inputs;
+    resources.scratch = Some(scratch);
+    let too_near = |p: &[f32; 4]| p[3] <= 0.0 || p[2] > 0.0;
+    let topology = (registers[REG_PRIMITIVE_CONFIG] >> 8) & 0x3;
+    let corners = |set: &[[f32; 4]], (a, b, c): (usize, usize, usize)| [set[order[a]], set[order[b]], set[order[c]]];
+    assemble(topology, order.len()).into_iter().any(|triangle| {
+        let (now, then) = (corners(&now, triangle), corners(&then, triangle));
+        let half: [[f32; 4]; 3] = std::array::from_fn(|v| std::array::from_fn(|c| (now[v][c] + then[v][c]) * 0.5));
+        // all in front of the eye, it's on the screen halfway only when it's off it on both sides,
+        // the model swept across it in one frame (a pillar beside the camera as it turns): the screen is convex
+        if !now.iter().chain(&then).any(too_near) {
+            let off = |corners: &[[f32; 4]; 3], side: usize, sign: f32| corners.iter().all(|p| sign * p[side] > p[3]);
+            let off_screen = |corners: &[[f32; 4]; 3]| (0..2).any(|side| off(corners, side, 1.0) || off(corners, side, -1.0));
+            return off_screen(&now) && off_screen(&then) && !off_screen(&half) && screen_box(half).is_some_and(|b| b[2] - b[0] > PAST_BOTH || b[3] - b[1] > PAST_BOTH);
+        }
+        let Some(shown) = screen_box(half) else {
+            return false;
+        };
+        let reach = [screen_box(now), screen_box(then)].into_iter().flatten().fold(None, |reach: Option<[f32; 4]>, b| {
+            Some(reach.map_or(b, |r| [r[0].min(b[0]), r[1].min(b[1]), r[2].max(b[2]), r[3].max(b[3])]))
+        });
+        // its middle across a fair part of the screen in a frame: halfway, a model sweeping past right beside the camera
+        // lands where neither frame shows it, better kept where the frame has it
+        let middle = |b: [f32; 4]| ((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5);
+        if let (Some(now), Some(then)) = (screen_box(now), screen_box(then)) {
+            let ((x0, y0), (x1, y1)) = (middle(now), middle(then));
+            if (x0 - x1).abs() > SWEEP || (y0 - y1).abs() > SWEEP {
+                return true;
+            }
+        }
+        match reach {
+            None => shown[2] - shown[0] > PAST_BOTH || shown[3] - shown[1] > PAST_BOTH,
+            Some(r) => shown[0] < r[0] - PAST_BOTH || shown[1] < r[1] - PAST_BOTH || shown[2] > r[2] + PAST_BOTH || shown[3] > r[3] + PAST_BOTH,
+        }
+    })
+}
+
 /// a draw's index buffer into scratch.bytes, all of it at once, a read per index costs way more
 fn read_indices<M: GpuMemory>(registers: &[u32], memory: &mut M, scratch: &mut Scratch, indexed: bool) {
     if !indexed {

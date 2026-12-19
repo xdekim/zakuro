@@ -177,6 +177,10 @@ pub struct Gpu {
     /// counters for the diagnostics overlay
     pub command_lists: u64,
     pub draw_calls: u64,
+    /// draws frame interpolation moved, those of them left out for sweeping past beside the camera, and the time checking took
+    pub eye_crossed: u64,
+    pub eye_checks: u64,
+    pub eye_time: std::time::Duration,
     pub fills: u64,
     pub transfers: u64,
     /// vertices actually rasterized, not draw calls issued, a draw call w/ a degenerate vertex count still counts as a call
@@ -222,6 +226,9 @@ impl Gpu {
             framebuffers: [FramebufferConfig::default(); 2],
             command_lists: 0,
             draw_calls: 0,
+            eye_crossed: 0,
+            eye_checks: 0,
+            eye_time: std::time::Duration::ZERO,
             fills: 0,
             transfers: 0,
             vertices_drawn: 0,
@@ -1111,10 +1118,33 @@ impl Gpu {
         // frame interpolation draws it again in between, where it moved
         let geometry = self.internal[REG_GEOSTAGE_CONFIG] & 0x3 == 2;
         let twins = self.resources.twins();
-        let between = match self.interpolation.as_mut() {
+        let mut between = match self.interpolation.as_mut() {
             Some(interpolation) => interpolation.draw(&self.internal, &self.vertex_shader, geometry.then_some(&self.geometry_shader), twins),
             None => None,
         };
+        // a model sweeping past right beside the camera isn't drawn halfway, see raster::crosses_eye
+        // what the draw b4 had is twice the halfway less the now, as interpolation kept or lerped it
+        if let Some(halfway) = between.take() {
+            let started = std::time::Instant::now();
+            let before: interpolation::Uniforms = std::array::from_fn(|uniform| {
+                std::array::from_fn(|i| 2.0 * halfway[uniform][i] - self.vertex_shader.float_uniforms[uniform][i])
+            });
+            let crosses = raster::crosses_eye(&self.internal, &mut self.vertex_shader, &before, &self.fixed_attributes, memory, &mut self.resources, indexed);
+            self.eye_time += started.elapsed();
+            self.eye_checks += 1;
+            if self.eye_checks % 20000 == 0 && std::env::var_os("ZAKURO_EYE_STATS").is_some() {
+                println!("eye: {} checked, {} left out, {:?}", self.eye_checks, self.eye_crossed, self.eye_time);
+            }
+            match crosses {
+                true => {
+                    self.eye_crossed += 1;
+                    if let Some(interpolation) = &mut self.interpolation {
+                        interpolation.give_back(halfway);
+                    }
+                }
+                false => between = Some(halfway),
+            }
+        }
         self.resources.set_pass(if between.is_some() { raster::Pass::Twinned } else { raster::Pass::Real });
         let vertices = raster::draw(
             &self.internal,
