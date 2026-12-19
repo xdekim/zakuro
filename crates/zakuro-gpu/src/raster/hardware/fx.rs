@@ -121,6 +121,8 @@ pub(super) struct Fx {
     /// ZAKURO_METALFX_SHOW=motion, depth, color or previous shows those in place of the picture in between
     /// (the last two are what MetalFX gets as this frame and the one b4), 0 for none
     show: i32,
+    /// how long the last picture in between took, waiting for the GPU's frame and then MetalFX
+    pub(super) timing: (std::time::Duration, std::time::Duration),
 }
 
 /// a screen's buffer's pictures and what MetalFX works from and into
@@ -208,6 +210,7 @@ impl Hardware {
             moving: false,
             enabled: std::env::var("ZAKURO_METALFX").is_ok_and(|value| value == "1"),
             reversed,
+            timing: Default::default(),
             show: match std::env::var("ZAKURO_METALFX_SHOW").as_deref() {
                 Ok("motion") => 1,
                 Ok("depth") => 2,
@@ -221,6 +224,11 @@ impl Hardware {
     /// do draws into twins draw motion, frame generation on
     pub(crate) fn generates(&self) -> bool {
         self.fx.as_ref().is_some_and(|fx| fx.enabled)
+    }
+
+    /// how long the last picture in between waited for the GPU's frame, and took MetalFX
+    pub(crate) fn generation_timing(&self) -> Option<(std::time::Duration, std::time::Duration)> {
+        self.fx.as_ref().filter(|fx| fx.enabled).map(|fx| fx.timing)
     }
 
     /// turns frame generation on or off where it can be, w/ the twins off, whether it's on
@@ -656,12 +664,15 @@ impl Hardware {
         if ran != 0 {
             return Err("MetalFX failed".into());
         }
+        let timing = (waited, started.elapsed() - waited);
         if std::env::var_os("ZAKURO_METALFX_STATS").is_some() {
             eprintln!("fx timing wait {:.2} ms metal {:.2} ms", waited.as_secs_f64() * 1e3, (started.elapsed() - waited).as_secs_f64() * 1e3);
         }
         screen.ran = Some(batch);
         screen.ran_after = screen.displays;
-        Ok(Some(Some((screen.output.image, screen.output.view))))
+        let made = (screen.output.image, screen.output.view);
+        fx.timing = timing;
+        Ok(Some(Some(made)))
     }
 
     fn drop_fx_screen(&self, screen: Screen) {

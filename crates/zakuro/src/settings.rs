@@ -571,6 +571,8 @@ pub struct Settings {
     pub volume: f32,
     pub mute: bool,
     pub show_fps: bool,
+    /// a graph of how long each picture stays up over the game, and frame_timing.csv in the data folder
+    pub frame_timing: bool,
     /// a picture behind the library
     pub background: Option<PathBuf>,
     /// how much of it shows, 0 to 1
@@ -622,6 +624,7 @@ impl Default for Settings {
             volume: 1.0,
             mute: false,
             show_fps: false,
+            frame_timing: false,
             background: None,
             background_opacity: 0.35,
             keys: Keys::default(),

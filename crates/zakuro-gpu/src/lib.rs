@@ -755,6 +755,15 @@ impl Gpu {
         false
     }
 
+    /// how long MetalFX's last picture in between waited for the GPU's frame, and took MetalFX, while it makes them
+    pub fn generation_timing(&self) -> Option<(std::time::Duration, std::time::Duration)> {
+        #[cfg(feature = "vulkan")]
+        if let Some(hardware) = self.resources.hardware.as_ref() {
+            return hardware.generation_timing();
+        }
+        None
+    }
+
     /// does MetalFX make the pictures in between
     pub fn generates(&self) -> bool {
         self.resources.generates()

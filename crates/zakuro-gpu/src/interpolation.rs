@@ -124,6 +124,12 @@ impl Matches {
     /// does the picture in between look right
     /// most of the draws were there the frame b4, and few of those that hadn't jumped lately jumped now,
     /// like everything does when the camera cuts somewhere else
+    /// enough of the frame's draws were the frame b4's for MetalFX to make the one in between, jumps or not,
+    /// it goes by where the pixels were
+    pub fn continuous(&self) -> bool {
+        self.draws > 0 && self.matched * 2 >= self.draws
+    }
+
     pub fn smooth(&self) -> bool {
         self.moved > 0 && self.matched * 2 >= self.draws && self.jumped * 4 <= self.matched
     }

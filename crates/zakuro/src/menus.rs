@@ -784,6 +784,8 @@ impl Menus {
                 ui.separator();
                 ui.heading("Interface");
                 ui.checkbox(&mut settings.show_fps, "Show the frame rate");
+                ui.checkbox(&mut settings.frame_timing, "Show frame timing")
+                    .on_hover_text("A graph of how long each picture stays up: green ones are in between, white the game's own, red a frame of the game's that got no picture in between, orange one shown after the game fell behind. It's written to frame_timing.csv in the data folder too.");
                 ui.horizontal(|ui| {
                     ui.label("Library background");
                     match &settings.background {

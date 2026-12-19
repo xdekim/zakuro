@@ -142,6 +142,8 @@ struct Pacing {
     between: bool,
     /// refreshes that showed in between pictures so far
     shown: u64,
+    /// frames at every other refresh that got none, the frame b4's shown twice
+    missed: u64,
 }
 
 /// svcs a game's code was patched w/ to call the host, numbers from GUEST_HOOKS up that no console has
@@ -1005,8 +1007,12 @@ impl System {
         let matches = self.gpu.frame_done();
         let pacing = &mut self.pacing;
         pacing.matches = matches;
-        pacing.between = gap == 2 && matches.is_some_and(|matches| matches.smooth());
+        // MetalFX goes by where the pixels were, so a frame w/ draws that jumped (a camera turning faster) gets one too
+        let generates = self.gpu.generates();
+        let pacing = &mut self.pacing;
+        pacing.between = gap == 2 && matches.is_some_and(|matches| if generates { matches.continuous() } else { matches.smooth() });
         pacing.shown += pacing.between as u64;
+        pacing.missed += (gap == 2 && !pacing.between && matches.is_some()) as u64;
         // the next frame gets in betweens too while the title sticks to every other refresh
         self.gpu.set_twins(gap == 2);
     }
@@ -1016,6 +1022,11 @@ impl System {
     pub fn set_interpolation(&mut self, on: bool) -> bool {
         self.pacing = Pacing::default();
         self.gpu.set_interpolation(on)
+    }
+
+    /// the frames that got a picture in between, and the ones at every other refresh that got none, so far
+    pub fn betweens(&self) -> (u64, u64) {
+        (self.pacing.shown, self.pacing.missed)
     }
 
     /// how the last frame's draws matched the one b4, for frame interpolation

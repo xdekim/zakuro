@@ -3,6 +3,7 @@
 
 mod audio;
 mod camera;
+mod frame_timing;
 mod cli;
 mod gamepad;
 mod gui;
@@ -135,6 +136,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         last_title_update: Instant::now(),
         next_frame: Instant::now(),
         skipped: 0,
+        frame_timing: None,
         shown: 0,
         spent: Spent::default(),
         paused: false,
@@ -551,6 +553,8 @@ struct App {
     next_frame: Instant,
     /// frames in a row not shown while catching up
     skipped: u32,
+    /// the frame timing overlay, while the setting's on
+    frame_timing: Option<frame_timing::FrameTiming>,
     /// frames shown since the title was last updated
     shown: u32,
     /// how long emulating and showing frames took since the title was last updated, for the frame rate's log
@@ -1545,6 +1549,9 @@ impl App {
             let start = Instant::now();
             self.emulate();
             self.spent.emulating.add(start.elapsed());
+            if let Some(timing) = &mut self.frame_timing {
+                timing.emulated(start.elapsed());
+            }
         } else if let Some(audio) = &self.audio {
             // the sound stops w/ the game, which isn't falling behind
             audio.hold();
@@ -1567,6 +1574,9 @@ impl App {
         let unshown = if fast { Instant::now() < self.next_shown } else { skips_showing(playing, behind, waits, self.skipped) };
         if unshown {
             self.skipped += 1;
+            if let Some(timing) = &mut self.frame_timing {
+                timing.skipped();
+            }
         } else {
             self.skipped = 0;
             let start = Instant::now();
@@ -1918,6 +1928,7 @@ impl App {
             game.system.cheats.iter().map(|cheat| (cheat.name.clone(), cheat.enabled, cheat.notes.join("\n"), cheat.builtin)).collect::<Vec<_>>()
         });
         let corner = self.overlay_corner.clone().filter(|_| game.is_some());
+        let frame_timing = self.frame_timing.as_ref();
         let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
         let mut actions = Vec::new();
         let overlay = gui.frame(window, |ui| {
@@ -1926,6 +1937,9 @@ impl App {
                     actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *recompiled, fast, jobs, waiting.len(), saved.as_deref()));
                     if let Some(text) = &corner {
                         menus::corner(ui.ctx(), text);
+                    }
+                    if let Some(timing) = frame_timing {
+                        timing.draw(ui.ctx());
                     }
                     if let Some(bar) = hint_bar.as_ref() {
                         menus::hint_bar(ui.ctx(), bar);
@@ -1956,6 +1970,13 @@ impl App {
     }
 
     fn present(&mut self, event_loop: &ActiveEventLoop) {
+        // the frame timing overlay comes and goes w/ its setting, it starts over each time
+        match (self.settings.frame_timing, self.frame_timing.is_some()) {
+            (true, false) => self.frame_timing = Some(frame_timing::FrameTiming::new(self.data_dir.as_deref())),
+            (false, true) => self.frame_timing = None,
+            _ => {}
+        }
+        let between = self.game.as_ref().is_some_and(|game| game.system.shows_between());
         let overlay = self.interface(event_loop);
         let blank = |screen: Screen| ((std::sync::Arc::new(Vec::new()), screen.width(), screen.height()), None);
         // the right eye's picture only while the 3D shows
@@ -1972,12 +1993,17 @@ impl App {
         let Some(backend) = &mut self.backend else { return };
         let (((top, top_width, top_height), top_gpu), ((bottom, bottom_width, bottom_height), bottom_gpu)) = (top, bottom);
         let ((right, right_width, right_height), right_gpu) = right;
+        let started = Instant::now();
         let result = backend.present(
             ScreenImage { width: top_width, height: top_height, pixels: &top, gpu: top_gpu },
             ScreenImage { width: bottom_width, height: bottom_height, pixels: &bottom, gpu: bottom_gpu },
             ScreenImage { width: right_width, height: right_height, pixels: &right, gpu: right_gpu },
             &overlay,
         );
+        if let (Some(timing), Some(game)) = (&mut self.frame_timing, &self.game) {
+            let shown = Instant::now();
+            timing.shown(shown, shown - started, between, game.system.betweens().1, game.system.gpu.generation_timing());
+        }
         match result {
             Ok(()) | Err(PresentError::OutOfDate) => {}
             Err(error) => {
