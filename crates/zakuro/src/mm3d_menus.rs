@@ -21,8 +21,12 @@ pub const MODEL_BEGIN: (u32, u32, u32) = (0x00FF_FFE3, 0x0011_22E4, 0xE1A0_1006)
 pub const MODEL_END: (u32, u32, u32) = (0x00FF_FFE4, 0x0011_22EC, 0xE320_F000); // nop
 /// where the pause screen copies the top screen's picture, to show the paused scene behind the menu
 pub const SCENE_COPY: (u32, u32, u32) = (0x00FF_FFE5, 0x0012_0648, 0xE087_0108); // add r0, r7, r8, lsl #2
+/// where the Gear page opens, r0 the page, and closes
+pub const GEAR_OPEN: (u32, u32, u32) = (0x00FF_FFE6, 0x005A_6B44, 0xE1A0_4000); // mov r4, r0
+pub const GEAR_CLOSE: (u32, u32, u32) = (0x00FF_FFE7, 0x005A_5FC8, 0xE1A0_5000); // mov r5, r0
 /// every hook the code's patched w/
-pub const HOOKS: [(u32, u32, u32); 10] = [CAPTURE, DRAW_SCREEN, BEGIN_LAYOUT, END_LAYOUT, PAGE_OPEN, PAGE_CLOSE, MODELS, MODEL_BEGIN, MODEL_END, SCENE_COPY];
+pub const HOOKS: [(u32, u32, u32); 12] =
+    [CAPTURE, DRAW_SCREEN, BEGIN_LAYOUT, END_LAYOUT, PAGE_OPEN, PAGE_CLOSE, MODELS, MODEL_BEGIN, MODEL_END, SCENE_COPY, GEAR_OPEN, GEAR_CLOSE];
 
 /// the UI manager's draw queues, by screen
 const TOP_BACKDROP: u32 = 0;
@@ -108,6 +112,10 @@ pub struct Placement {
     pub description: Pose,
     /// the item's 3D model, in its own units, scaled around where it is
     pub model: Pose,
+    /// Gear's panel, its strip of four event icons as a row, and its Return
+    pub gear: Pose,
+    pub gear_strip: Pose,
+    pub gear_return: Affine,
 }
 
 impl Default for Placement {
@@ -125,6 +133,10 @@ impl Default for Placement {
             backdrop: pose(150.0 - 320.0, 0.0, 1.0),
             description: pose(73.1, -6.0, 0.62),
             model: pose(3.55, 0.53, 0.87),
+            gear: pose(-11.3 + WIDE, 84.6, 0.55),
+            // lower like the slot row, DekUI hides Return off the screen
+            gear_strip: pose(-259.6 + WIDE, 35.0, 0.59),
+            gear_return: Affine::scaled(0.62, -14.9 + WIDE, 12.7 + 202.0 * (1.0 - 0.62)),
         }
     }
 }
@@ -163,6 +175,19 @@ impl Placement {
         let Pose { x, y, scale } = self.tabs[index];
         let (ax, ay) = TAB_ANCHORS[index];
         Affine::scaled(scale, x + ax * (1.0 - scale), y + ay * (1.0 - scale))
+    }
+
+    /// Gear's strip of event icons turned into a row, all of it or an icon (its background's at (262,0,56,200)
+    /// and its icons at (290,29+47*i) on the bottom screen)
+    fn gear_strip(&self, slot: Option<usize>) -> Affine {
+        let Pose { x, y, scale } = self.gear_strip;
+        match slot {
+            None => Affine { xx: 0.0, xy: scale, yx: -scale, yy: 0.0, tx: 260.0 + x, ty: y + 318.0 * scale },
+            Some(slot) => {
+                let cy = 29.0 + 47.0 * slot as f32;
+                Affine::scaled(scale, 260.0 + x + scale * (cy - 290.0), y + scale * (28.0 - cy))
+            }
+        }
     }
 
     fn backdrop(&self) -> Affine {
@@ -347,6 +372,8 @@ struct Page {
     cursors: Vec<u32>,
     /// the bottom screen's CommonBottomBg
     backdrop: u32,
+    /// the Gear page's, its MenuCollect as the panel, at this address
+    gear: Option<u32>,
 }
 
 impl Page {
@@ -383,7 +410,19 @@ impl Page {
             }
         }
         let backdrop = Some(memory.peek32(page + 4)).filter(|&backdrop| layout_named(memory, backdrop, "CommonBottomBg")).unwrap_or(0);
-        Some(Page { panel, masks, icons, slots, cursors, backdrop })
+        Some(Page { panel, masks, icons, slots, cursors, backdrop, gear: None })
+    }
+
+    /// the Gear page as it opens, r0 at GEAR_OPEN
+    fn read_gear(memory: &mut Memory, page: u32) -> Option<Page> {
+        valid(page)?;
+        let panel = memory.peek32(page + 0x14);
+        let cursor = memory.peek32(page + 0x130);
+        if !layout_named(memory, panel, "MenuCollect") || !layout_named(memory, cursor, "CursorItemCollect") {
+            return None;
+        }
+        let backdrop = Some(memory.peek32(page + 0x18)).filter(|&backdrop| layout_named(memory, backdrop, "CommonBottomBg")).unwrap_or(0);
+        Some(Page { panel, masks: false, icons: Vec::new(), slots: Vec::new(), cursors: vec![cursor], backdrop, gear: Some(page) })
     }
 
     /// whether two layouts sit at the same place, as a cursor on the icon it's over
@@ -405,6 +444,11 @@ impl Page {
         if let Some(slot) = self.slots.iter().position(|&icon| icon == layout) {
             return Some(Role::Slot(slot));
         }
+        if let Some(page) = self.gear.filter(|_| self.cursors.contains(&layout)) {
+            // the slot it's on, the event icons' first
+            let slot = (memory.peek32(page + 0x194) >> 8) & 255;
+            return Some(Role::GearCursor((slot < 4).then_some(slot as usize)));
+        }
         if self.cursors.contains(&layout) {
             if self.icons.clone().into_iter().any(|icon| Self::same_place(memory, layout, icon)) {
                 return Some(Role::Grid);
@@ -423,6 +467,8 @@ enum Role {
     Grid,
     Slot(usize),
     SlotCursor(usize),
+    /// on an event icon, or on the panel
+    GearCursor(Option<usize>),
 }
 
 /// the queue's buckets written back
@@ -452,6 +498,8 @@ pub struct Menus {
     up: bool,
     /// the page the pause screen last drew
     page: Option<Page>,
+    /// the open Gear page
+    gear: Option<Page>,
     /// the layouts that went up this frame
     moved: Vec<u32>,
     /// the screen whose queue is being drawn
@@ -480,6 +528,7 @@ impl Default for Menus {
             page_shown: Default::default(),
             up: false,
             page: None,
+            gear: None,
             moved: Vec::new(),
             screen: 0,
             added: None,
@@ -510,12 +559,12 @@ impl Menus {
     }
 
     /// the bottom screen's backdrop goes behind the top screen's scene, last of its backdrops
-    fn backdrop_up(&mut self, memory: &mut Memory, manager: u32) {
-        let Some(page) = self.page.clone() else { return };
+    fn backdrop_up(&mut self, memory: &mut Memory, manager: u32, screen: u32) {
+        let Some(page) = self.current(memory) else { return };
         if page.backdrop == 0 {
             return;
         }
-        let Some((bottom_at, mut bottom, top_at, top)) = Self::queues(memory, manager, BOTTOM_BACKDROP, TOP_BACKDROP) else { return };
+        let Some((bottom_at, mut bottom, top_at, top)) = Self::queues(memory, manager, BOTTOM_BACKDROP, screen) else { return };
         let ui = memory.peek32(manager + 8 + BOTTOM_UI * 4);
         if !queue(memory, ui).is_some_and(|buckets| buckets.iter().flatten().any(|&layout| layout == page.panel)) {
             return;
@@ -536,7 +585,7 @@ impl Menus {
 
     /// the bottom screen's menu joins the top screen's queue, in the same priorities, after its own
     fn bring_up(&mut self, memory: &mut Memory, manager: u32) {
-        let Some(page) = self.page.clone() else { return };
+        let Some(page) = self.current(memory) else { return };
         let Some((_, bottom, top_at, top)) = Self::queues(memory, manager, BOTTOM_UI, TOP_UI) else { return };
         if bottom.iter().flatten().filter(|&&layout| layout == page.panel).count() != 1 || top.iter().flatten().any(|&layout| layout == page.panel) {
             return;
@@ -561,7 +610,7 @@ impl Menus {
 
     /// what went up isn't drawn on the bottom screen too, but for the panel's other parts
     fn leave_bottom(&mut self, memory: &mut Memory, manager: u32) {
-        let Some(page) = self.page.clone() else { return };
+        let Some(page) = self.current(memory) else { return };
         let at = memory.peek32(manager + 8 + BOTTOM_UI * 4);
         let Some(mut bottom) = queue(memory, at) else { return };
         let before = bottom.clone();
@@ -572,11 +621,29 @@ impl Menus {
         self.added = Some((at, before));
     }
 
+    /// the open page, Gear's while it's open
+    fn current(&self, memory: &mut Memory) -> Option<Page> {
+        match &self.gear {
+            Some(gear) if layout_named(memory, gear.panel, "MenuCollect") => Some(gear.clone()),
+            _ => self.page.clone(),
+        }
+    }
+
+    /// the screen the bottom's backdrop goes behind: Items and Masks draw the paused scene as a picture over the first,
+    /// Gear keeps the scene live, drawn in the first, so it goes in the next
+    fn backdrop_screen(page: &Page) -> u32 {
+        if page.gear.is_some() {
+            TOP_BACKDROP + 1
+        } else {
+            TOP_BACKDROP
+        }
+    }
+
     /// the changes a layout's draw needs on the screen being drawn
     fn prepare(&self, memory: &mut Memory, layout: u32) -> Option<Changes> {
-        let page = self.page.as_ref()?;
+        let page = &self.current(memory)?;
         let mut changes = Changes::default();
-        if self.screen == TOP_BACKDROP && layout == page.backdrop && self.moved.contains(&layout) {
+        if self.screen == Self::backdrop_screen(page) && layout == page.backdrop && self.moved.contains(&layout) {
             return transform(memory, layout + 8, Map::Plain(self.place.backdrop()), &self.place, &mut changes, 0).then_some(changes);
         }
         if !self.moved.contains(&page.panel) {
@@ -593,6 +660,11 @@ impl Menus {
             Role::Panel => self.prepare_panel(memory, page, &mut changes),
             Role::Grid => transform(memory, layout + 8, Map::Plain(self.place.grid(page.masks)), &self.place, &mut changes, 0),
             Role::Slot(slot) | Role::SlotCursor(slot) => transform(memory, layout + 8, Map::Plain(self.place.strip(Some(slot))), &self.place, &mut changes, 0),
+            Role::GearCursor(Some(slot)) => transform(memory, layout + 8, Map::Plain(self.place.gear_strip(Some(slot))), &self.place, &mut changes, 0),
+            Role::GearCursor(None) => {
+                let Pose { x, y, scale } = self.place.gear;
+                transform(memory, layout + 8, Map::Plain(Affine::scaled(scale, x, y)), &self.place, &mut changes, 0)
+            }
         };
         ok.then_some(changes)
     }
@@ -605,6 +677,9 @@ impl Menus {
             return false;
         }
         let Some(parts) = children(memory, all) else { return false };
+        if page.gear.is_some() {
+            return self.prepare_gear(memory, parts, changes);
+        }
         const GRID: [&str; 8] = ["item_panel_g", "item_set_pos_g", "mask_panel_g", "mask_set_pos_g", "set_frame0_g", "set_frame1_g", "set_frame2_g", "set_frame3_g"];
         for part in parts {
             if valid(part).is_none() {
@@ -635,6 +710,50 @@ impl Menus {
                 transform(memory, part, map, &self.place, changes, 0)
             };
             if !ok {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Gear's MenuCollect draws all on the top screen, its panel, its event icons as a row and its Return,
+    /// the Options button and the tab back to the other pages, which L does, nowhere
+    fn prepare_gear(&self, memory: &mut Memory, parts: Vec<u32>, changes: &mut Changes) -> bool {
+        for part in parts {
+            if valid(part).is_none() {
+                return false;
+            }
+            if self.screen != TOP_UI || named(memory, part, "btn_option_g") || named(memory, part, "btn_return_top_g") {
+                changes.hide(memory, part);
+                continue;
+            }
+            let ok = if named(memory, part, "left_base_g") {
+                let Pose { x, y, scale } = self.place.gear;
+                transform(memory, part, Map::Plain(Affine::scaled(scale, x, y)), &self.place, changes, 0)
+            } else if named(memory, part, "right_base_g") {
+                self.prepare_gear_strip(memory, part, changes)
+            } else if named(memory, part, "btn_return_l") {
+                transform(memory, part, Map::Plain(self.place.gear_return), &self.place, changes, 0)
+            } else {
+                false
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// the strip's background turned, its four event icons in a row
+    fn prepare_gear_strip(&self, memory: &mut Memory, group: u32, changes: &mut Changes) -> bool {
+        let Some(list) = children(memory, group) else { return false };
+        const ICONS: [&str; 4] = ["icon_event00_l", "icon_event01_l", "icon_event02_l", "icon_event03_l"];
+        for child in list {
+            let slot = ICONS.iter().position(|name| named(memory, child, name));
+            if slot.is_none() && !named(memory, child, "right_base_pane") {
+                return false;
+            }
+            if !transform(memory, child, Map::Plain(self.place.gear_strip(slot)), &self.place, changes, 0) {
                 return false;
             }
         }
@@ -690,8 +809,11 @@ impl GuestHooks for Menus {
                         self.moved.clear();
                         self.note_bottom(memory, manager);
                         self.note_page(memory, manager);
-                        self.backdrop_up(memory, manager);
+                        if self.current(memory).is_some_and(|page| Self::backdrop_screen(&page) == screen) {
+                            self.backdrop_up(memory, manager, screen);
+                        }
                     }
+                    1 if self.current(memory).is_some_and(|page| Self::backdrop_screen(&page) == screen) => self.backdrop_up(memory, manager, screen),
                     TOP_UI => {
                         if log::log_enabled!(log::Level::Debug) {
                             self.log_queues(memory, manager);
@@ -720,6 +842,18 @@ impl GuestHooks for Menus {
                     if valid(context).is_some() && (layout_named(memory, panel, "MenuItem") || layout_named(memory, panel, "MenuMask")) {
                         self.model_page = Some((page, context));
                     }
+                }
+            }
+            n if n == GEAR_OPEN.0 => {
+                regs[4] = regs[0];
+                if self.move_up {
+                    self.gear = Page::read_gear(memory, regs[0]);
+                }
+            }
+            n if n == GEAR_CLOSE.0 => {
+                regs[5] = regs[0];
+                if self.gear.as_ref().is_some_and(|gear| gear.gear == Some(regs[0])) {
+                    self.gear = None;
                 }
             }
             n if n == PAGE_CLOSE.0 => {
@@ -811,7 +945,7 @@ impl Menus {
 
     /// the menu went up the last frame, as the models draw b4 the UI
     fn up_last(&self) -> bool {
-        self.shown.load(std::sync::atomic::Ordering::Relaxed) && self.page.is_some()
+        self.shown.load(std::sync::atomic::Ordering::Relaxed) && (self.page.is_some() || self.gear.is_some())
     }
 
     /// scales the model's 3x4 matrix around the first part's place and moves it (DekUI's ItemPreview::ModelBegin)
