@@ -79,3 +79,14 @@ int zakuro_fx_run(void *interpolator, void *queue, void *color, void *previous, 
     }
     return -1;
 }
+
+// copies one texture into another of the same size and format, for looking at what MetalFX gets
+int zakuro_fx_copy(void *queue, void *from, void *to) {
+    id<MTLCommandBuffer> commands = [(__bridge id<MTLCommandQueue>)queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+    [blit copyFromTexture:(__bridge id<MTLTexture>)from toTexture:(__bridge id<MTLTexture>)to];
+    [blit endEncoding];
+    [commands commit];
+    [commands waitUntilCompleted];
+    return commands.error == nil ? 0 : -1;
+}

@@ -26,6 +26,7 @@ const DEPTH_FORMAT: vk::Format = vk::Format::R32_SFLOAT;
 unsafe extern "C" {
     fn zakuro_fx_new(device: *mut c_void, width: u32, height: u32) -> *mut c_void;
     fn zakuro_fx_free(interpolator: *mut c_void);
+    fn zakuro_fx_copy(queue: *mut c_void, from: *mut c_void, to: *mut c_void) -> i32;
     fn zakuro_fx_run(
         interpolator: *mut c_void,
         queue: *mut c_void,
@@ -49,6 +50,10 @@ unsafe fn zakuro_fx_new(_: *mut c_void, _: u32, _: u32) -> *mut c_void {
 }
 #[cfg(not(target_os = "macos"))]
 unsafe fn zakuro_fx_free(_: *mut c_void) {}
+#[cfg(not(target_os = "macos"))]
+unsafe fn zakuro_fx_copy(_: *mut c_void, _: *mut c_void, _: *mut c_void) -> i32 {
+    -1
+}
 #[cfg(not(target_os = "macos"))]
 #[allow(clippy::too_many_arguments)]
 unsafe fn zakuro_fx_run(_: *mut c_void, _: *mut c_void, _: *mut c_void, _: *mut c_void, _: *mut c_void, _: *mut c_void, _: *mut c_void, _: *mut c_void, _: i32, _: i32, _: f32, _: f32, _: f32) -> i32 {
@@ -105,6 +110,7 @@ pub(super) struct Fx {
     /// depth only views of the depth buffers, for reading them, by surface and image
     depth_views: HashMap<(usize, u64), vk::ImageView>,
     /// each screen's buffer's, by surface
+    /// by the buffer's size (see fx_key): a title shows a screen from two buffers in turn, and the pictures follow the screen
     screens: HashMap<usize, Screen>,
     /// the draw in between coming next carries where its vertices were, see raster::carry_previous
     moving: bool,
@@ -112,7 +118,8 @@ pub(super) struct Fx {
     reversed: bool,
     /// on, see set_generating, ZAKURO_METALFX=1 turns it on from the start
     enabled: bool,
-    /// ZAKURO_METALFX_SHOW=motion or depth shows those in place of the picture in between, 0 for neither
+    /// ZAKURO_METALFX_SHOW=motion, depth, color or previous shows those in place of the picture in between
+    /// (the last two are what MetalFX gets as this frame and the one b4), 0 for none
     show: i32,
 }
 
@@ -204,6 +211,8 @@ impl Hardware {
             show: match std::env::var("ZAKURO_METALFX_SHOW").as_deref() {
                 Ok("motion") => 1,
                 Ok("depth") => 2,
+                Ok("color") => 3,
+                Ok("previous") => 4,
                 _ => 0,
             },
         })
@@ -379,11 +388,12 @@ impl Hardware {
             return Ok(true);
         };
         let size = (self.surfaces[target].height * self.scale, self.surfaces[target].width * self.scale);
-        self.fx_screen(target, size)?;
+        let key = self.fx_key(target);
+        self.fx_screen(key, size)?;
         let batch = self.batch;
         let twinned = self.surfaces[source].twinned && self.twins;
         let Some(fx) = self.fx.as_mut() else { unreachable!("checked above") };
-        let Some(screen) = fx.screens.get_mut(&target) else { unreachable!("made above") };
+        let Some(screen) = fx.screens.get_mut(&key) else { unreachable!("made above") };
         screen.latest ^= 1;
         screen.displays += 1;
         screen.gathered = None;
@@ -393,7 +403,7 @@ impl Hardware {
         // the world alone, which the gather has, see fx_gather.comp
         if twinned {
             self.gather(source, target, size, constants)?;
-            if let Some(screen) = self.fx.as_mut().and_then(|fx| fx.screens.get_mut(&target)) {
+            if let Some(screen) = self.fx.as_mut().and_then(|fx| fx.screens.get_mut(&key)) {
                 screen.gathered = Some(batch);
             }
             return Ok(true);
@@ -411,7 +421,13 @@ impl Hardware {
         Ok(true)
     }
 
-    /// the images for a screen's buffer, made the first time, or again at another size
+    /// the screen a buffer shows, a title draws one into two buffers in turn, of the same size
+    fn fx_key(&self, target: usize) -> usize {
+        let surface = &self.surfaces[target];
+        ((surface.width as usize) << 16) | surface.height as usize
+    }
+
+    /// the images for a screen, made the first time, or again at another size
     fn fx_screen(&mut self, target: usize, size: (u32, u32)) -> Result<(), String> {
         let Some(fx) = self.fx.as_mut() else { return Ok(()) };
         if fx.screens.get(&target).is_some_and(|screen| screen.size == size) {
@@ -487,7 +503,8 @@ impl Hardware {
             None => None,
         };
         let motion_in = self.surface_view(source, true);
-        let Some(screen) = self.fx.as_ref().and_then(|fx| fx.screens.get(&target)) else { return Ok(()) };
+        let key = self.fx_key(target);
+        let Some(screen) = self.fx.as_ref().and_then(|fx| fx.screens.get(&key)) else { return Ok(()) };
         let (motion_out, depth_out, shown_out, ui_out) = (screen.motion.view, screen.depth.view, screen.output.view, screen.ui.view);
         let scene_out = screen.colors[screen.latest].view;
         let final_in = self.surfaces[source].image.view;
@@ -598,6 +615,7 @@ impl Hardware {
     /// the picture in between a screen's last two, MetalFX's, run the first time it's asked for,
     /// none when frame generation is off (Some(None) when it has none for the screen)
     pub(super) fn fx_between(&mut self, index: usize, batch: u64) -> Result<Option<Option<(vk::Image, vk::ImageView)>>, String> {
+        let index = self.fx_key(index);
         let Some(fx) = self.fx.as_ref().filter(|fx| fx.enabled) else { return Ok(None) };
         let Some(screen) = fx.screens.get(&index) else { return Ok(Some(None)) };
         if screen.gathered != Some(batch) || screen.displays < 2 {
@@ -612,7 +630,7 @@ impl Hardware {
         let started = std::time::Instant::now();
         self.wait_for(batch)?;
         let waited = started.elapsed();
-        if show != 0 {
+        if show == 1 || show == 2 {
             return Ok(Some(Some(output)));
         }
         let Some(fx) = self.fx.as_mut() else { unreachable!("checked above") };
@@ -623,6 +641,14 @@ impl Hardware {
         let aspect = screen.size.0 as f32 / screen.size.1 as f32;
         let scale = |name: &str| std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(1.0f32);
         let (scale_x, scale_y) = (scale("ZAKURO_METALFX_SX"), scale("ZAKURO_METALFX_SY"));
+        if show >= 3 {
+            let from = if show == 3 { color } else { previous };
+            // safe bc the GPU's done w/ both, and the call waits for Metal
+            unsafe { zakuro_fx_copy(fx.queue, from, output) };
+            screen.ran = Some(batch);
+            screen.ran_after = screen.displays;
+            return Ok(Some(Some((screen.output.image, screen.output.view))));
+        }
         // safe bc the textures are the images' under the screen, which the GPU's done w/, and the call waits for Metal
         let ran = unsafe {
             zakuro_fx_run(screen.interpolator, fx.queue, color, previous, depth, motion, output, ui, reset as i32, fx.reversed as i32, aspect, scale_x, scale_y)
