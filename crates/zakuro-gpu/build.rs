@@ -6,5 +6,13 @@ fn main() {
         cc::Build::new().file("src/fx/metalfx.m").flag("-fobjc-arc").flag("-mmacosx-version-min=11.0").compile("zakuro_metalfx");
         println!("cargo:rustc-link-lib=framework=Metal");
         println!("cargo:rustc-link-lib=framework=Foundation");
+        // its @available checks call into clang's runtime, which binaries linked w/o the default libs (the tests) lack
+        let runtime = std::process::Command::new("xcrun").args(["clang", "--print-runtime-dir"]).output();
+        if let Some(dir) = runtime.ok().filter(|out| out.status.success()).map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned()) {
+            if std::path::Path::new(&dir).join("libclang_rt.osx.a").exists() {
+                println!("cargo:rustc-link-search=native={dir}");
+                println!("cargo:rustc-link-lib=static=clang_rt.osx");
+            }
+        }
     }
 }
