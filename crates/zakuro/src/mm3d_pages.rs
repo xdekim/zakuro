@@ -69,10 +69,20 @@ pub fn next_page(page: Page) -> Option<(&'static str, &'static str, bool)> {
     }
 }
 
+/// the tab the page is, and whether the game leaves all tabs to be drawn (Gear's page) or only Gear's
+pub fn tabs(page: Page) -> Option<(usize, bool)> {
+    match page {
+        Page::Gear => Some((0, true)),
+        Page::Masks => Some((1, false)),
+        Page::Items => Some((2, false)),
+        _ => None,
+    }
+}
+
 /// the buttons a page takes, and what each does, for the hint bar under it
 pub fn hints(page: Page) -> &'static [(&'static str, &'static str)] {
     match page {
-        Page::Items | Page::Masks => &[("L/R", "Change tab"), ("A", "Choose"), ("B", "Return"), ("ZL", "Equip to I"), ("ZR", "Equip to II")],
+        Page::Items | Page::Masks => &[("L/R", "Change tab"), ("A", "Choose"), ("B", "Return"), ("ZL", "Equip I"), ("ZR", "Equip II")],
         Page::Gear => &[("L/R", "Change tab"), ("A", "Choose"), ("B", "Return")],
         Page::Map => &[("L", "Items"), ("X", "Zoom in"), ("B", "Return")],
         Page::None => &[],

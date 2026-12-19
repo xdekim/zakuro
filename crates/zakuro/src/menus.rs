@@ -1304,14 +1304,48 @@ mod tests {
     }
 }
 
+/// the pause pages' tabs the game doesn't draw, as its own look: a light plate, a colored face, a white outlined name;
+/// Gear's left of Masks and Items, which the game draws but on Gear's page (all then)
+fn pause_tabs(painter: &egui::Painter, top: egui::Rect, selected: usize, all: bool) {
+    let unit = top.height() / 240.0;
+    let at = |x: f32, y: f32| top.min + Vec2::new(x * unit, y * unit);
+    // left and right edges, in the top screen's pixels, and the face's color
+    const TABS: [(&str, f32, f32, [u8; 3]); 3] =
+        [("Gear", 3.0, 42.0, [139, 90, 46]), ("Masks", 45.0, 108.0, [47, 155, 140]), ("Items", 112.0, 165.0, [36, 84, 150])];
+    for (index, &(name, left, right, [r, g, b])) in TABS.iter().enumerate() {
+        if index != 0 && !all {
+            continue;
+        }
+        let up = index == selected;
+        let top_y = if up { 220.0 } else { 222.5 };
+        let plate = egui::Rect::from_min_max(at(left, top_y), at(right, 242.0));
+        painter.rect_filled(plate, 2.0 * unit, Color32::from_rgb(242, 235, 204));
+        let face = egui::Rect::from_min_max(at(left + 2.5, top_y + 2.5), at(right - 2.5, top_y + 13.0));
+        let dim = |value: u8| if up { value } else { (value as f32 * 0.7) as u8 };
+        painter.rect_filled(face, 1.5 * unit, Color32::from_rgb(dim(r), dim(g), dim(b)));
+        let font = egui::FontId::proportional(8.5 * unit);
+        let text = |color: Color32| painter.layout_no_wrap(name.to_owned(), font.clone(), color);
+        let size = text(Color32::WHITE).size();
+        let corner = face.center() - size / 2.0;
+        let line = 0.7 * unit;
+        for (dx, dy) in [(-line, 0.0), (line, 0.0), (0.0, -line), (0.0, line), (-line, -line), (line, line), (-line, line), (line, -line)] {
+            painter.galley(corner + Vec2::new(dx, dy), text(Color32::from_rgb(20, 30, 28)), Color32::from_rgb(20, 30, 28));
+        }
+        painter.galley(corner, text(if up { Color32::WHITE } else { Color32::from_gray(200) }), Color32::WHITE);
+    }
+}
+
 /// a game menu's hint bar along the bottom of the top screen, its right part, where the screen is in the window
 /// (in points); each hint a button's mark and what it does
-pub fn hint_bar(ctx: &egui::Context, top: egui::Rect, hints: &[(&str, &str)], next: Option<(&str, &str, bool)>) {
+pub fn hint_bar(ctx: &egui::Context, top: egui::Rect, hints: &[(&str, &str)], next: Option<(&str, &str, bool)>, tabs: Option<(usize, bool)>) {
     // in the top screen's own pixels, 400 by 240
     let unit = top.height() / 240.0;
     let at = |x: f32, y: f32| top.min + Vec2::new(x * unit, y * unit);
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("hint bar")));
-    let band = egui::Rect::from_min_max(at(150.0, 214.0), at(top.width() / unit, 240.0));
+    if let Some((selected, all)) = tabs {
+        pause_tabs(&painter, top, selected, all);
+    }
+    let band = egui::Rect::from_min_max(at(152.0, 222.0), at(top.width() / unit, 240.0));
     let (dark, clear) = (Color32::from_black_alpha(150), Color32::from_black_alpha(0));
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(band.left_top(), clear);
@@ -1321,9 +1355,20 @@ pub fn hint_bar(ctx: &egui::Context, top: egui::Rect, hints: &[(&str, &str)], ne
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     painter.add(mesh);
-    let font = egui::FontId::proportional(9.5 * unit);
-    let mark_font = egui::FontId::proportional(7.5 * unit);
-    let (gap, mark_gap, mark_height) = (12.0 * unit, 3.0 * unit, 10.5 * unit);
+    // the row fits right of the panel, smaller if it must
+    let fit = |size: f32| {
+        let words: f32 = hints.iter().map(|(mark, what)| {
+            let width = |text: &str, size: f32| painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(size * unit), Color32::WHITE).size().x;
+            width(what, size) + width(mark, size * 0.8) + 9.0 * size / 6.5 * unit
+        }).sum();
+        words + 8.0 * size / 6.5 * unit * (hints.len().max(1) - 1) as f32
+    };
+    let room = band.width() - 8.0 * unit;
+    let size = if fit(6.5) > room { 6.5 * room / fit(6.5) } else { 6.5 };
+    let font = egui::FontId::proportional(size * unit);
+    let mark_font = egui::FontId::proportional(size * 0.8 * unit);
+    let k = size / 6.5;
+    let (gap, mark_gap, mark_height) = (8.0 * k * unit, 2.0 * k * unit, 7.5 * k * unit);
     // laid out once to measure, then centred under the scene
     let laid: Vec<_> = hints
         .iter()
@@ -1333,12 +1378,12 @@ pub fn hint_bar(ctx: &egui::Context, top: egui::Rect, hints: &[(&str, &str)], ne
             (mark, what)
         })
         .collect();
-    let mark_width = |mark: &egui::Galley| (mark.size().x + 4.0 * unit).max(mark_height);
+    let mark_width = |mark: &egui::Galley| (mark.size().x + 3.0 * k * unit).max(mark_height);
     // the next page's, a mark and its name in a dark plate
     if let Some((mark, what, right)) = next {
         let mark = painter.layout_no_wrap(mark.to_owned(), mark_font.clone(), Color32::from_gray(40));
         let what = painter.layout_no_wrap(what.to_owned(), font.clone(), Color32::from_gray(235));
-        let pad = 4.0 * unit;
+        let pad = 3.0 * unit;
         let size = Vec2::new(pad + mark_width(&mark) + mark_gap + what.size().x + pad, mark_height + 2.0 * pad);
         let plate = if right {
             egui::Rect::from_min_size(egui::pos2(top.right() - size.x - 4.0 * unit, at(0.0, 40.0).y), size)
@@ -1353,7 +1398,7 @@ pub fn hint_bar(ctx: &egui::Context, top: egui::Rect, hints: &[(&str, &str)], ne
     }
     let width: f32 = laid.iter().map(|(mark, what)| mark_width(mark) + mark_gap + what.size().x).sum::<f32>() + gap * (laid.len().max(1) - 1) as f32;
     let mut x = band.center().x - width / 2.0;
-    let y = at(0.0, 228.0).y;
+    let y = at(0.0, 232.0).y;
     for (mark, what) in laid {
         let size = Vec2::new(mark_width(&mark), mark_height);
         let rect = egui::Rect::from_min_size(egui::pos2(x, y - size.y / 2.0), size);
