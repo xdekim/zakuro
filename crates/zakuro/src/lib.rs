@@ -336,6 +336,12 @@ fn save_shots(system: &mut System, frame: u64) {
         // the GPU's own picture when it has one, otherwise the one read back at its scale
         let (pixels, width, height) = system.upright_screen(screen, false).unwrap_or_else(|| system.read_screen_scaled(screen));
         let path = dir.join(format!("{name}-{frame}.png"));
+        // and the picture in between it and the one b4, when frame interpolation draws one
+        if let Some((pixels, width, height)) = system.gpu.interpolates().then(|| system.upright_screen(screen, true)).flatten() {
+            if let Some(picture) = image::RgbaImage::from_raw(width, height, pixels.to_vec()) {
+                let _ = picture.save(dir.join(format!("{name}-{frame}-between.png")));
+            }
+        }
         match image::RgbaImage::from_raw(width, height, pixels.to_vec()) {
             Some(picture) => {
                 if let Err(error) = picture.save(&path) {
@@ -362,6 +368,7 @@ fn run_headless(
     let mut follower = touch_controls::MenuFollower::default();
     // ZAKURO_SHOTS=frame,frame,... saves both screens at those frames into ZAKURO_SHOT_DIR (or here)
     let shots: Vec<u64> = std::env::var("ZAKURO_SHOTS").unwrap_or_default().split(',').filter_map(|frame| frame.trim().parse().ok()).collect();
+    let matches_log = std::env::var_os("ZAKURO_MATCHES").is_some();
     for frame in 0..frames {
         if let Some(replay) = replay.as_deref_mut() {
             let input = replay.input(frame);
@@ -379,6 +386,12 @@ fn run_headless(
         }
         if shots.contains(&frame) {
             save_shots(system, frame);
+        }
+        // ZAKURO_MATCHES=1 tells how frame interpolation matched each frame's draws
+        if matches_log {
+            if let Some(matches) = system.interpolation_matches() {
+                println!("frame {frame}: {matches:?}, in between {}", system.shows_between());
+            }
         }
         if let Some(watch) = watch {
             let up = on_top.as_ref().is_some_and(|shown| shown.load(std::sync::atomic::Ordering::Relaxed));
@@ -720,7 +733,12 @@ impl App {
                 .filter_map(|(id, names)| Some((u64::from_str_radix(id, 16).ok()?, names.clone())))
                 .collect(),
             resolution: settings.resolution,
-            device: self.backend.as_ref().and_then(Backend::shared_device),
+            // ZAKURO_PRESENT=direct w/o a window, as the window would, so frame interpolation can be watched headless
+            device: self.backend.as_ref().and_then(Backend::shared_device).or_else(|| {
+                (self.options.headless.is_some() && std::env::var("ZAKURO_PRESENT").is_ok_and(|v| v == "direct"))
+                    .then(|| zakuro_gpu::SharedDevice::new().ok().map(std::sync::Arc::new))
+                    .flatten()
+            }),
             username: self.nickname(),
             console_id: settings.console_id,
             slider_3d: settings.slider_3d(),

@@ -174,22 +174,39 @@ impl Interpolation {
         let mut jumped = false;
         // a component jumps when its move differs from its move the frame b4 by more than JUMP says,
         // NaN and infinity compare false and jump
-        let jumps = |before: f32, now: f32, moved_before: f32| {
+        // a translation (a row's last component) measured against the farthest the draw's rows place it, not its own size:
+        // one that crosses zero while the camera turns, a model passing in front of it, would jump at its smallest
+        let far = (0..FLOAT_UNIFORMS).filter(|&uniform| placed(uniform)).fold(0.0f32, |far, uniform| {
+            far.max(before[uniform][3].abs()).max(now[uniform][3].abs())
+        });
+        let jumps = |component: usize, before: f32, now: f32, moved_before: f32| {
             let change = (now - before - moved_before).abs();
-            !(change <= JUMP || change <= JUMP_PART * before.abs().max(now.abs()))
+            let size = if component == 3 { far } else { before.abs().max(now.abs()) };
+            !(change <= JUMP || change <= JUMP_PART * size)
         };
         let mut lerped = false;
         // a shared one that moved w/o jumping, so the block the coords may read moves along (bones, a camera)
         let block_moves = before.iter().zip(now.iter()).zip(moved_before.iter()).enumerate().any(|(uniform, ((before, now), moved_before))| {
             let moving: [bool; 4] = std::array::from_fn(|i| moves(uniform, before[i], now[i]));
-            shared(uniform) && moving.contains(&true) && !(0..4).any(|i| moving[i] && jumps(before[i], now[i], moved_before[i]))
+            shared(uniform) && moving.contains(&true) && !(0..4).any(|i| moving[i] && jumps(i, before[i], now[i], moved_before[i]))
+        });
+        // a row that places the vertices and moved all of a piece, its translation too, w/o jumping (the camera turning)
+        // then a row that jumps on its own is something else the frame changed at once, kept as the frame has it,
+        // while the rest moves; a camera cutting elsewhere jumps every row's translation
+        let row_moves = before.iter().zip(now.iter()).zip(moved_before.iter()).enumerate().any(|(uniform, ((before, now), moved_before))| {
+            !shared(uniform) && moves(uniform, before[3], now[3]) && !(0..4).any(|i| moves(uniform, before[i], now[i]) && jumps(i, before[i], now[i], moved_before[i]))
         });
         let mut torn = false;
         let uniforms = between.iter_mut().zip(before.iter()).zip(now.iter()).zip(moved_before.iter());
         for (uniform, (((out, before), now), moved_before)) in uniforms.enumerate() {
             let moving: [bool; 4] = std::array::from_fn(|i| moves(uniform, before[i], now[i]));
-            let jumping: [bool; 4] = std::array::from_fn(|i| moving[i] && jumps(before[i], now[i], moved_before[i]));
+            let jumping: [bool; 4] = std::array::from_fn(|i| moving[i] && jumps(i, before[i], now[i], moved_before[i]));
             if jumping.contains(&true) {
+                if !shared(uniform) && row_moves {
+                    *out = std::array::from_fn(|i| if moving[i] && !jumping[i] { before[i] + (now[i] - before[i]) * 0.5 } else { now[i] });
+                    lerped = true;
+                    continue;
+                }
                 // one that only places the vertices says the draw is another than the one b4
                 if !shared(uniform) {
                     jumped = true;
@@ -380,6 +397,45 @@ mod tests {
             interpolation.frame_done();
         }
         assert_eq!(moved, [false, false, true, true, true], "nothing before, then the first move jumps");
+    }
+
+    /// a row that jumps on its own while another moves all of a piece (the camera turning) keeps the frame's value,
+    /// and the rest still moves in between
+    #[test]
+    fn a_row_jumping_alone_stays_while_the_camera_moves() {
+        let mut interpolation = Interpolation::default();
+        let mut last = None;
+        for (x, other) in [(0.0, 600.0), (10.0, 610.0), (20.0, 620.0), (30.0, 6.0)] {
+            let mut unit = unit(x);
+            unit.float_uniforms[1] = [0.0, 1.0, 0.0, other];
+            if let Some(between) = interpolation.draw(&registers(3), &unit, None, true) {
+                last = Some((between[0], between[1]));
+                interpolation.give_back(between);
+            }
+            interpolation.frame_done();
+        }
+        let (row, jumped) = last.expect("drawn in between");
+        assert_eq!(row, [1.0, 0.0, 0.0, 25.0]);
+        assert_eq!(jumped, [0.0, 1.0, 0.0, 6.0]);
+    }
+
+    /// a camera turning and slowing down, the translation of a row crossing zero while the draw's others are far,
+    /// moves; measured against itself, its change in speed near zero would count as a jump
+    #[test]
+    fn a_translation_crossing_zero_moves_with_the_far_ones() {
+        let mut interpolation = Interpolation::default();
+        let mut moved = Vec::new();
+        for (x, far) in [(60.0, -1780.0), (20.0, -1780.0), (-12.0, -1780.0), (-38.0, -1780.0)] {
+            let mut unit = unit(x);
+            unit.float_uniforms[1] = [0.0, 1.0, 0.0, far];
+            let between = interpolation.draw(&registers(3), &unit, None, true);
+            moved.push(between.is_some());
+            if let Some(between) = between {
+                interpolation.give_back(between);
+            }
+            interpolation.frame_done();
+        }
+        assert_eq!(moved, [false, true, true, true]);
     }
 
     /// a shared row that jumps while the rest of its block moves (a bone turning fast, Ultra Moon's limbs) moves w/ it,
