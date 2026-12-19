@@ -38,7 +38,7 @@ const BOTTOM_UI: u32 = 5;
 
 /// is the code patched for these hooks
 pub fn patched(memory: &mut Memory) -> bool {
-    HOOKS.iter().all(|&(svc, at, _)| memory.peek32(at) == 0xEF00_0000 | svc)
+    HOOKS.iter().chain(&crate::mm3d_switch::HOOKS).all(|&(svc, at, _)| memory.peek32(at) & 0x0FFF_FFFF == 0x0F00_0000 | svc)
 }
 
 fn valid(pointer: u32) -> Option<u32> {
@@ -489,6 +489,8 @@ fn write_queue(memory: &mut Memory, queue: u32, buckets: &[Vec<u32>; 16]) {
 /// the bottom screen's Items and Masks menus as the top screen draws them
 pub struct Menus {
     pub place: Placement,
+    /// L and R going between the pause pages
+    switch: crate::mm3d_switch::Switch,
     /// whether to, or only stand in for the instructions the hooks took the place of
     pub move_up: bool,
     /// set while the bottom screen shows nothing the player needs: its menu went up to the top one,
@@ -525,6 +527,7 @@ impl Default for Menus {
     fn default() -> Menus {
         Menus {
             place: Placement::default(),
+            switch: Default::default(),
             move_up: true,
             shown: Default::default(),
             page_shown: Default::default(),
@@ -665,6 +668,13 @@ impl Menus {
 
     /// the changes a layout's draw needs on the screen being drawn
     fn prepare(&self, memory: &mut Memory, layout: u32) -> Option<Changes> {
+        if log::log_enabled!(log::Level::Trace) {
+            if let Ok(wanted) = std::env::var("ZAKURO_MM3D_DUMP") {
+                if layout_named(memory, layout, &wanted) {
+                    dump_tree(memory, layout);
+                }
+            }
+        }
         let page = &self.current(memory)?;
         let mut changes = Changes::default();
         if self.screen == Self::backdrop_screen(page) && layout == page.backdrop && self.moved.contains(&layout) {
@@ -718,7 +728,8 @@ impl Menus {
             let strip = named(memory, part, "right_item_set_l");
             let back = named(memory, part, "btn_return_l");
             let tabs = named(memory, part, "btn_item_omen_g");
-            let up = grid || strip || back || tabs;
+            // Return's B, as in DekUI it's not drawn
+            let up = (grid || strip || tabs) && !back;
             if up != (self.screen == TOP_UI) {
                 changes.hide(memory, part);
                 continue;
@@ -762,7 +773,8 @@ impl Menus {
             } else if named(memory, part, "right_base_g") {
                 self.prepare_gear_strip(memory, part, changes)
             } else if named(memory, part, "btn_return_l") {
-                transform(memory, part, Map::Plain(self.place.gear_return), &self.place, changes, 0)
+                changes.hide(memory, part);
+                true
             } else {
                 false
             };
@@ -805,6 +817,9 @@ impl Menus {
 
 impl GuestHooks for Menus {
     fn svc(&mut self, number: u32, system: &mut System) -> bool {
+        if crate::mm3d_switch::HOOKS.iter().any(|&(svc, _, _)| svc == number) {
+            return self.switch.svc(number, system);
+        }
         if number == SCENE_COPY.0 {
             let regs = &mut system.cpu.regs;
             regs[0] = regs[7].wrapping_add(regs[8] << 2);
@@ -1021,4 +1036,24 @@ impl Menus {
             self.up = true;
         }
     }
+}
+
+/// a layout's nodes, w/ each one's place in its world matrix, for finding parts (trace only)
+fn dump_tree(memory: &mut Memory, layout: u32) {
+    fn name(memory: &mut Memory, node: u32) -> String {
+        let at = memory.peek32(node + 0x10);
+        (0..32).map(|i| memory.read8(at + i)).take_while(|&b| b != 0).map(char::from).collect()
+    }
+    fn walk(memory: &mut Memory, node: u32, depth: usize, out: &mut Vec<String>) {
+        for kid in children(memory, node).unwrap_or_default() {
+            let (x, y) = (f32::from_bits(memory.peek32(kid + 0xec)), f32::from_bits(memory.peek32(kid + 0xfc)));
+            out.push(format!("{}{} ({x:.0},{y:.0})", "  ".repeat(depth), name(memory, kid)));
+            if depth < 3 {
+                walk(memory, kid, depth + 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(memory, layout + 8, 0, &mut out);
+    log::trace!("tree of {layout:08X}:\n{}", out.join("\n"));
 }

@@ -11,6 +11,7 @@ mod library;
 mod menus;
 mod mm3d_menus;
 mod mm3d_pages;
+mod mm3d_switch;
 mod microphone;
 mod present;
 mod pro_controller;
@@ -1795,7 +1796,8 @@ impl App {
 
     /// the menus, and the actions they asked for, done
     /// where the top screen is in the window, in points, and the hints for the Majora's Mask 3D pause page it shows
-    fn hint_bar(&self) -> Option<(egui::Rect, &'static [(&'static str, &'static str)])> {
+    #[allow(clippy::type_complexity)]
+    fn hint_bar(&self) -> Option<(egui::Rect, &'static [(&'static str, &'static str)], Option<(&'static str, &'static str, bool)>)> {
         let pages = self.mm3d_pages.as_ref()?;
         let shown = self.menus_on_top.as_ref()?.load(std::sync::atomic::Ordering::Relaxed);
         let page = mm3d_pages::Page::from_u8(pages.page.load(std::sync::atomic::Ordering::Relaxed));
@@ -1808,7 +1810,7 @@ impl App {
         let top = top?;
         let scale = window.scale_factor() as f32;
         let rect = egui::Rect::from_min_size(egui::pos2(top.x / scale, top.y / scale), egui::vec2(top.width / scale, top.height / scale));
-        Some((rect, mm3d_pages::hints(page)))
+        Some((rect, mm3d_pages::hints(page), mm3d_pages::next_page(page)))
     }
 
     fn interface(&mut self, event_loop: &ActiveEventLoop) -> Overlay {
@@ -1849,8 +1851,8 @@ impl App {
                     if let Some(text) = &corner {
                         menus::corner(ui.ctx(), text);
                     }
-                    if let Some((top, hints)) = hint_bar {
-                        menus::hint_bar(ui.ctx(), top, hints);
+                    if let Some((top, hints, next)) = hint_bar {
+                        menus::hint_bar(ui.ctx(), top, hints, next);
                     }
                 }
                 None => actions.extend(menus.library(ui, library, settings, jobs, waiting)),

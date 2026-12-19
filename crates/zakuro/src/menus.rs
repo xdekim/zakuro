@@ -1306,7 +1306,7 @@ mod tests {
 
 /// a game menu's hint bar along the bottom of the top screen, its right part, where the screen is in the window
 /// (in points); each hint a button's mark and what it does
-pub fn hint_bar(ctx: &egui::Context, top: egui::Rect, hints: &[(&str, &str)]) {
+pub fn hint_bar(ctx: &egui::Context, top: egui::Rect, hints: &[(&str, &str)], next: Option<(&str, &str, bool)>) {
     // in the top screen's own pixels, 400 by 240
     let unit = top.height() / 240.0;
     let at = |x: f32, y: f32| top.min + Vec2::new(x * unit, y * unit);
@@ -1334,6 +1334,23 @@ pub fn hint_bar(ctx: &egui::Context, top: egui::Rect, hints: &[(&str, &str)]) {
         })
         .collect();
     let mark_width = |mark: &egui::Galley| (mark.size().x + 4.0 * unit).max(mark_height);
+    // the next page's, a mark and its name in a dark plate
+    if let Some((mark, what, right)) = next {
+        let mark = painter.layout_no_wrap(mark.to_owned(), mark_font.clone(), Color32::from_gray(40));
+        let what = painter.layout_no_wrap(what.to_owned(), font.clone(), Color32::from_gray(235));
+        let pad = 4.0 * unit;
+        let size = Vec2::new(pad + mark_width(&mark) + mark_gap + what.size().x + pad, mark_height + 2.0 * pad);
+        let plate = if right {
+            egui::Rect::from_min_size(egui::pos2(top.right() - size.x - 4.0 * unit, at(0.0, 40.0).y), size)
+        } else {
+            egui::Rect::from_min_size(at(4.0, 240.0 - 4.0) - Vec2::new(0.0, size.y), size)
+        };
+        painter.rect_filled(plate, size.y / 2.0, Color32::from_black_alpha(150));
+        let rect = egui::Rect::from_min_size(plate.min + Vec2::new(pad, pad), Vec2::new(mark_width(&mark), mark_height));
+        painter.rect_filled(rect, mark_height / 2.0, Color32::from_gray(225));
+        painter.galley(rect.center() - mark.size() / 2.0, mark, Color32::from_gray(40));
+        painter.galley(egui::pos2(rect.right() + mark_gap, plate.center().y - what.size().y / 2.0), what, Color32::from_gray(235));
+    }
     let width: f32 = laid.iter().map(|(mark, what)| mark_width(mark) + mark_gap + what.size().x).sum::<f32>() + gap * (laid.len().max(1) - 1) as f32;
     let mut x = band.center().x - width / 2.0;
     let y = at(0.0, 228.0).y;
