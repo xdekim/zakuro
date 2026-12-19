@@ -205,7 +205,8 @@ impl Interpolation {
                 moving_rows += 1;
             }
         }
-        let row_moves = jumping_rows == 1 && moving_rows >= 2;
+        // scenery only: a model w/ bones moving (a character, its hair, its hat) tears off them kept so, and jumps whole
+        let row_moves = jumping_rows == 1 && moving_rows >= 2 && !block_moves;
         let mut torn = false;
         let uniforms = between.iter_mut().zip(before.iter()).zip(now.iter()).zip(moved_before.iter());
         for (uniform, (((out, before), now), moved_before)) in uniforms.enumerate() {
@@ -215,6 +216,8 @@ impl Interpolation {
                 if !shared(uniform) && row_moves {
                     *out = std::array::from_fn(|i| if moving[i] && !jumping[i] { before[i] + (now[i] - before[i]) * 0.5 } else { now[i] });
                     lerped = true;
+                    // still a jump, so a cut elsewhere that moves every model's rows so isn't shown in between
+                    torn = true;
                     continue;
                 }
                 // one that only places the vertices says the draw is another than the one b4
