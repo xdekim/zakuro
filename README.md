@@ -4,7 +4,7 @@ A WIP HLE Nintendo 3DS emulator written in Rust that uses ahead-of-time (AOT) re
 
 > **This fork** adds MetalFX frame generation on macOS (60 FPS from a 30 FPS game, from per-pixel motion
 > vectors and depth), frame pacing fixes, a frame timing overlay, DualSense over HID, per-game touch controls,
-> and the one-screen pause menus [Majora's Mask 3D Recompiled for Mac](https://github.com/xdekim/mm3d-recompiled-mac)
+> a 16:9 top screen for Majora's Mask 3D, and the one-screen pause menus [Majora's Mask 3D Recompiled for Mac](https://github.com/xdekim/mm3d-recompiled-mac)
 > uses. The original project is [fearkov/zakuro](https://github.com/fearkov/zakuro).
 
 Bug reports, progress and everything else are on the [Discord server](https://discord.gg/7dduXVv2xm).
