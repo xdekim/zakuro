@@ -1320,18 +1320,21 @@ fn pause_tabs(painter: &egui::Painter, top: egui::Rect, selected: usize, all: bo
         let top_y = if up { 220.0 } else { 222.5 };
         let plate = egui::Rect::from_min_max(at(left, top_y), at(right, 242.0));
         painter.rect_filled(plate, 2.0 * unit, Color32::from_rgb(242, 235, 204));
-        let face = egui::Rect::from_min_max(at(left + 2.5, top_y + 2.5), at(right - 2.5, top_y + 13.0));
+        let face = egui::Rect::from_min_max(at(left + 2.5, top_y + 2.5), at(right - 2.5, top_y + 14.5));
         let dim = |value: u8| if up { value } else { (value as f32 * 0.7) as u8 };
         painter.rect_filled(face, 1.5 * unit, Color32::from_rgb(dim(r), dim(g), dim(b)));
-        let font = egui::FontId::proportional(8.5 * unit);
+        let font = egui::FontId::proportional(11.0 * unit);
         let text = |color: Color32| painter.layout_no_wrap(name.to_owned(), font.clone(), color);
         let size = text(Color32::WHITE).size();
         let corner = face.center() - size / 2.0;
-        let line = 0.7 * unit;
+        let line = 1.0 * unit;
         for (dx, dy) in [(-line, 0.0), (line, 0.0), (0.0, -line), (0.0, line), (-line, -line), (line, line), (-line, line), (line, -line)] {
             painter.galley(corner + Vec2::new(dx, dy), text(Color32::from_rgb(20, 30, 28)), Color32::from_rgb(20, 30, 28));
         }
-        painter.galley(corner, text(if up { Color32::WHITE } else { Color32::from_gray(200) }), Color32::WHITE);
+        // drawn twice, a little apart, for the game's heavier lettering
+        let fill = if up { Color32::WHITE } else { Color32::from_gray(205) };
+        painter.galley(corner, text(fill), fill);
+        painter.galley(corner + Vec2::new(0.4 * unit, 0.0), text(fill), fill);
     }
 }
 
