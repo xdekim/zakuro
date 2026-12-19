@@ -4661,6 +4661,7 @@ dependencies = [
  "log",
  "nokhwa",
  "raw-window-handle",
+ "rayon",
  "recomp3ds",
  "rfd",
  "serde",

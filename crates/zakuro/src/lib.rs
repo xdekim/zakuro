@@ -73,6 +73,7 @@ pub fn run(linked: Option<Linked>) {
 /// runs the emulator like run does, w/ an overlay over the game
 pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
     report::init();
+    interactive_threads();
 
     let options = match cli::parse() {
         Ok(options) => options,
@@ -635,6 +636,27 @@ fn skips_showing(playing: bool, behind: bool, waits: bool, skipped: u32) -> bool
     playing && behind && waits && skipped < MAX_SKIPPED
 }
 
+/// on macOS the threads that emulate and draw ask for the performance cores, as the ones a player is waiting on:
+/// at the default, a game started by a launcher ran on the efficiency cores, a frame taking longer than a refresh,
+/// till its window was clicked away from and back
+fn interactive_threads() {
+    #[cfg(target_os = "macos")]
+    {
+        // QOS_CLASS_USER_INTERACTIVE, from <sys/qos.h>
+        const USER_INTERACTIVE: u32 = 0x21;
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
+        }
+        let interactive = || {
+            // safe bc it only changes the calling thread's scheduling class
+            unsafe { pthread_set_qos_class_self_np(USER_INTERACTIVE, 0) };
+        };
+        interactive();
+        // the pool the vertices get shaded on, the first use would make it w/ the default class
+        let _ = rayon::ThreadPoolBuilder::new().start_handler(move |_| interactive()).build_global();
+    }
+}
+
 /// what the player is told when the 3D can't be drawn on the GPU
 const GPU_FALLBACK: &str = "The 3D can't be drawn on the GPU, as Vulkan isn't working on this computer, so it's drawn in software. \
 Games run much slower that way, and texture packs are left out. Updating the graphics driver usually fixes it; the log says \
@@ -673,6 +695,8 @@ impl ApplicationHandler for App {
                 backend.set_scaling(self.active.filter.screens(), self.active.integer_scale);
                 backend.set_stereo(self.active.stereo());
                 self.gui = Some(Gui::new(&window));
+                // started by a launcher, the window comes up behind it, and macOS runs a window that isn't in front slower
+                window.focus_window();
                 self.window = Some(window);
                 self.backend = Some(backend);
                 if self.options.fullscreen {
@@ -705,9 +729,13 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             // keys let go while another window has the keyboard never come
-            WindowEvent::Focused(true) => self.focused = true,
+            WindowEvent::Focused(true) => {
+                self.focused = true;
+                log::info!("the window has the focus");
+            }
             WindowEvent::Focused(false) => {
                 self.focused = false;
+                log::info!("the window lost the focus");
                 self.fast_forward_key = false;
                 self.blow(false);
                 self.keyboard.release();
@@ -1977,6 +2005,7 @@ impl App {
             _ => {}
         }
         let between = self.game.as_ref().is_some_and(|game| game.system.shows_between());
+        let preparing = Instant::now();
         let overlay = self.interface(event_loop);
         let blank = |screen: Screen| ((std::sync::Arc::new(Vec::new()), screen.width(), screen.height()), None);
         // the right eye's picture only while the 3D shows
@@ -2002,7 +2031,8 @@ impl App {
         );
         if let (Some(timing), Some(game)) = (&mut self.frame_timing, &self.game) {
             let shown = Instant::now();
-            timing.shown(shown, shown - started, between, game.system.betweens().1, game.system.gpu.generation_timing());
+            let times = frame_timing::Times { preparing: started - preparing, showing: shown - started };
+            timing.shown(shown, times, between, self.focused, game.system.betweens().1, game.system.gpu.generation_timing());
         }
         match result {
             Ok(()) | Err(PresentError::OutOfDate) => {}

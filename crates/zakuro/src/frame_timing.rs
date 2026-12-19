@@ -20,12 +20,22 @@ struct Mark {
     missed: bool,
     /// refreshes that went unshown since the one b4, the game behind
     skipped: u32,
-    /// emulating the game's frames since the one b4, and showing this one, in ms
+    /// emulating the game's frames since the one b4, getting this one ready (the menus, the pictures, MetalFX),
+    /// and showing it, in ms
     emulating: f32,
+    preparing: f32,
     showing: f32,
+    /// the window had the focus
+    focused: bool,
     /// MetalFX's last picture, waiting for the GPU's frame and its own work, in ms
     fx_wait: f32,
     fx: f32,
+}
+
+/// how long a shown picture took to get ready and to show
+pub struct Times {
+    pub preparing: Duration,
+    pub showing: Duration,
 }
 
 pub struct FrameTiming {
@@ -53,7 +63,7 @@ impl FrameTiming {
             csv,
         };
         if let Some(csv) = &mut timing.csv {
-            let _ = writeln!(csv, "seconds,interval_ms,between,missed,skipped,emulating_ms,showing_ms,fx_wait_ms,fx_ms");
+            let _ = writeln!(csv, "seconds,interval_ms,between,missed,skipped,emulating_ms,preparing_ms,showing_ms,fx_wait_ms,fx_ms,focused");
         }
         timing
     }
@@ -69,7 +79,7 @@ impl FrameTiming {
     }
 
     /// a picture was shown, at shown after showing took that long, w/ the system's in betweens so far and MetalFX's last timing
-    pub fn shown(&mut self, shown: Instant, showing: Duration, between: bool, missed_so_far: u64, fx: Option<(Duration, Duration)>) {
+    pub fn shown(&mut self, shown: Instant, times: Times, between: bool, focused: bool, missed_so_far: u64, fx: Option<(Duration, Duration)>) {
         let ms = |duration: Duration| duration.as_secs_f32() * 1000.0;
         let interval = self.last_shown.map_or(0.0, |last| ms(shown - last));
         self.last_shown = Some(shown);
@@ -82,23 +92,27 @@ impl FrameTiming {
             missed,
             skipped: std::mem::take(&mut self.skipped),
             emulating: ms(std::mem::take(&mut self.emulating)),
-            showing: ms(showing),
+            preparing: ms(times.preparing),
+            showing: ms(times.showing),
+            focused,
             fx_wait,
             fx,
         };
         if let Some(csv) = &mut self.csv {
             let _ = writeln!(
                 csv,
-                "{:.3},{:.2},{},{},{},{:.2},{:.2},{:.2},{:.2}",
+                "{:.3},{:.2},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{}",
                 (shown - self.started).as_secs_f32(),
                 mark.interval,
                 mark.between as u8,
                 mark.missed as u8,
                 mark.skipped,
                 mark.emulating,
+                mark.preparing,
                 mark.showing,
                 mark.fx_wait,
-                mark.fx
+                mark.fx,
+                mark.focused as u8
             );
             // a few seconds' worth at a time, so the file has what the player just saw
             if self.marks.len() % 60 == 0 {
@@ -154,7 +168,15 @@ impl FrameTiming {
         let small = |text: String| egui::RichText::new(text).small().monospace();
         ui.label(small(format!("shown every {:.1} ms, longest {longest:.1}", average(|mark| mark.interval))));
         ui.label(small(format!("no in between: {missed}   unshown: {skipped}   (last {} shown)", self.marks.len())));
-        ui.label(small(format!("emulating {:.1} ms   showing {:.1} ms", average(|mark| mark.emulating), average(|mark| mark.showing))));
+        ui.label(small(format!(
+            "emulating {:.1} ms   getting ready {:.1} ms   showing {:.1} ms",
+            average(|mark| mark.emulating),
+            average(|mark| mark.preparing),
+            average(|mark| mark.showing)
+        )));
+        if self.marks.back().is_some_and(|mark| !mark.focused) {
+            ui.label(small("the window doesn't have the focus".to_owned()).color(egui::Color32::from_rgb(255, 170, 0)));
+        }
         ui.label(small(format!("MetalFX {:.1} ms, waiting for the GPU {:.1} ms", average(|mark| mark.fx), average(|mark| mark.fx_wait))));
     }
 }
