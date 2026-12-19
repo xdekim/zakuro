@@ -977,6 +977,16 @@ fn viewport(registers: &[u32]) -> Option<(f32, f32, f32, f32)> {
 
 /// a draw's shaded vertices assembled into triangles and placed on the screen, clipped to the volume and culled
 fn place(registers: &[u32], shaded: &[Vertex], order: Option<&[usize]>, viewport: (f32, f32, f32, f32)) -> Placement {
+    // a top screen shown wider than the console's gets its draws squeezed across b4 they're clipped,
+    // so the 3D shows more of the world at the sides and 2D gets its shape back once the screen is stretched
+    let squeezed: Vec<Vertex>;
+    let across = squeeze(viewport, shaded);
+    let shaded = if across == 1.0 {
+        shaded
+    } else {
+        squeezed = shaded.iter().map(|vertex| Vertex { clip: [vertex.clip[0], vertex.clip[1] * across, vertex.clip[2], vertex.clip[3]], ..*vertex }).collect();
+        &squeezed
+    };
     // GPUREG_PRIMITIVE_CONFIG bits 9 to 8, 0 = triangle list, 1 = strip, 2 = fan, 3 = whatever the geometry shader emitted, which is a list
     let topology = (registers[REG_PRIMITIVE_CONFIG] >> 8) & 0x3;
     // GPUREG_FACECULLING_CONFIG, 0 keeps everything, 1 keeps triangles wound clockwise and 2 counterclockwise, seen w/ y pointing up
@@ -1049,7 +1059,10 @@ fn place(registers: &[u32], shaded: &[Vertex], order: Option<&[usize]>, viewport
 fn carry_previous(registers: &[u32], viewport: (f32, f32, f32, f32), shaded: &mut [Vertex], previous: &[Vec4]) {
     let (vx, vy, vw, vh) = viewport;
     let flip = upside_down(registers).then(|| buffer_size(registers, viewport).1 as f32);
+    // squeezed like the draw's place squeezes it now
+    let across = squeeze(viewport, shaded);
     for (vertex, &[x, y, _, w]) in shaded.iter_mut().zip(previous) {
+        let y = y * across;
         let window_x = (vx + 0.5 * vw) * w + 0.5 * vw * x;
         let window_y = (vy + 0.5 * vh) * w + 0.5 * vh * y;
         let window_y = match flip {
@@ -1058,6 +1071,43 @@ fn carry_previous(registers: &[u32], viewport: (f32, f32, f32, f32), shaded: &mu
         };
         vertex.quaternion = [window_x, window_y, w, 0.0];
     }
+}
+
+/// how much narrower than the console's the top screen's draws get, 1 for the console's own shape,
+/// as f32 bits, see set_wide_top
+static WIDE_TOP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+
+/// shows the top screen width pixels wide at its height of 240 instead of the console's 400, for a game whose scene
+/// can be drawn wider: each draw into the top screen gets squeezed across to 400 / width b4 clipping,
+/// the 3D showing more at the sides and the 2D, stretched back out on the screen, keeping its shape
+/// 400 or less puts back the console's
+pub fn set_wide_top(width: f32) {
+    let across = if width > 400.0 { 400.0 / width } else { 1.0 };
+    WIDE_TOP.store(f32::to_bits(across), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// is the top screen squeezed, see set_wide_top
+pub fn wide_top() -> bool {
+    f32::from_bits(WIDE_TOP.load(std::sync::atomic::Ordering::Relaxed)) != 1.0
+}
+
+/// how much a draw gets squeezed across, 1 for one left as it is
+/// only draws into the top screen's viewport (400 across the screen, which is the buffer's height, and 240 or 480 down),
+/// and not 2D covering it edge to edge (fades, flashes, letterbox bars, copies of the whole picture),
+/// squeezed those would leave the sides uncovered
+fn squeeze(viewport: (f32, f32, f32, f32), shaded: &[Vertex]) -> f32 {
+    let across = f32::from_bits(WIDE_TOP.load(std::sync::atomic::Ordering::Relaxed));
+    let (_, _, width, height) = viewport;
+    if across == 1.0 || height != 400.0 || (width != 240.0 && width != 480.0) {
+        return 1.0;
+    }
+    if shaded.len() <= 24 && shaded.iter().all(|vertex| (vertex.clip[3] - 1.0).abs() < 1e-4) {
+        let (low, high) = shaded.iter().fold((f32::MAX, f32::MIN), |(low, high), vertex| (low.min(vertex.clip[1]), high.max(vertex.clip[1])));
+        if low <= -0.99 && high >= 0.99 {
+            return 1.0;
+        }
+    }
+    across
 }
 
 /// is texture unit 0 projected (a texture of type 3 in bits 28 to 30 of its GPUREG_TEXUNIT0_PARAM)
@@ -3231,7 +3281,7 @@ fn rasterize<M: GpuMemory>(registers: &[u32], memory: &mut M, resources: &mut Re
             Vertices::Raw { vertex_shader, raw, order } => Some((vertex_shader, hardware::Inputs::Raw(raw), None, Some(order))),
             Vertices::Shaded(_) | Vertices::Prepared(_) => None,
         };
-        if let Some((unit, inputs, order, raw)) = unshaded.filter(|_| hardware.shades() && whole && registers[REG_GEOSTAGE_CONFIG] & 0x3 != 2) {
+        if let Some((unit, inputs, order, raw)) = unshaded.filter(|_| hardware.shades() && whole && registers[REG_GEOSTAGE_CONFIG] & 0x3 != 2 && !wide_top()) {
             // GPUREG_PRIMITIVE_CONFIG bits 9 to 8, 0 = triangle list, 1 = strip, 2 = fan,
             // 3 = whatever the geometry shader emitted, which is a list
             let topology = (registers[REG_PRIMITIVE_CONFIG] >> 8) & 0x3;

@@ -1096,7 +1096,7 @@ fn top_shape(ui: &mut egui::Ui, value: &mut TopShape) {
             }
         })
         .response
-        .on_hover_text("Shows the top screen wider than the console's. Games still draw it at the console's shape, so only turn this on with a widescreen code for the game, which draws a wider scene to match.");
+        .on_hover_text("Shows the top screen wider than the console's. Majora's Mask 3D draws a wider scene to match. Other games still draw it at the console's shape, so only turn this on for them with a widescreen code, which draws a wider scene.");
 }
 
 fn stereo_3d(ui: &mut egui::Ui, value: &mut Stereo3d) {

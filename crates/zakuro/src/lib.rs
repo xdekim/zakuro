@@ -4,6 +4,11 @@
 mod audio;
 mod camera;
 mod frame_timing;
+
+/// games whose top screen can be shown wider than the console's, its draws squeezed across to the shape picked,
+/// see zakuro_gpu::raster::set_wide_top
+/// The Legend of Zelda: Majora's Mask 3D (USA)
+const WIDE_TOP_GAMES: [u64; 1] = [0x0004_0000_0012_5500];
 mod cli;
 mod gamepad;
 mod gui;
@@ -1239,6 +1244,9 @@ impl App {
 
     /// puts the screens' arrangement and the window scale to use, sizing the window to them
     fn apply_layout(&mut self) {
+        // a game known to draw a wider scene right gets its top screen's draws squeezed to the shape it's shown in
+        let wide = self.program_id().is_some_and(|id| WIDE_TOP_GAMES.contains(&id));
+        zakuro_gpu::raster::set_wide_top(if wide { self.active.top_shape.width() } else { 400.0 });
         if let Some(backend) = &mut self.backend {
             backend.set_top_width(self.active.top_shape.width());
             backend.set_scaling(self.active.filter.screens(), self.active.integer_scale);
