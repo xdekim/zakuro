@@ -115,11 +115,12 @@ impl Default for Placement {
         Placement {
             panel: pose(-12.7 + WIDE, 84.4, 0.57),
             masks: pose(1.8, 0.0, 0.97),
-            row: pose(-14.3 + WIDE, 26.2, 0.55),
+            // lower than DekUI's, whose strip covers the title bar's edge
+            row: pose(-14.3 + WIDE, 34.0, 0.55),
             spacing: 68.6,
             // DekUI hides Return off the screen for a Gear tab of its own, this keeps it where that one is
-            // raised by 12 from DekUI's, whose bottom edge cuts them off
-            tabs: [pose(-14.9 + WIDE, 7.7, 0.62), pose(-34.1 + WIDE, 9.3, 0.64), pose(-65.4 + WIDE, 9.3, 0.64)],
+            // raised by 7 from DekUI's, whose bottom edge cuts them off
+            tabs: [pose(-14.9 + WIDE, 12.7, 0.62), pose(-34.1 + WIDE, 14.3, 0.64), pose(-65.4 + WIDE, 14.3, 0.64)],
             // up to the strip's right edge, the paused scene shows right of it (DekUI's own reaches further)
             backdrop: pose(150.0 - 320.0, 0.0, 1.0),
             description: pose(73.1, -6.0, 0.62),
@@ -445,6 +446,8 @@ pub struct Menus {
     /// set while the bottom screen shows nothing the player needs: its menu went up to the top one,
     /// or it shows the gameplay touch panel, as it does on the way into a menu
     pub shown: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// the pause page the game shows, a crate::mm3d_pages::Page
+    pub page_shown: std::sync::Arc<std::sync::atomic::AtomicU8>,
     /// the bottom's menu went up this frame
     up: bool,
     /// the page the pause screen last drew
@@ -474,6 +477,7 @@ impl Default for Menus {
             place: Placement::default(),
             move_up: true,
             shown: Default::default(),
+            page_shown: Default::default(),
             up: false,
             page: None,
             moved: Vec::new(),
@@ -685,6 +689,7 @@ impl GuestHooks for Menus {
                         self.up = false;
                         self.moved.clear();
                         self.note_bottom(memory, manager);
+                        self.note_page(memory, manager);
                         self.backdrop_up(memory, manager);
                     }
                     TOP_UI => {
@@ -778,10 +783,30 @@ impl Menus {
                 }
             }
         }
+        let page = memory.peek32(0x656b0c);
+        line += &format!(" | page 0x{page:08X} vtable 0x{:08X}", if valid(page).is_some() { memory.peek32(page) } else { 0 });
         if line != self.last_queues {
             log::debug!("queues{line}");
             self.last_queues = line;
         }
+    }
+
+    /// which pause page the game shows, by the layouts it draws
+    fn note_page(&mut self, memory: &mut Memory, manager: u32) {
+        use crate::mm3d_pages::Page;
+        let mut page = Page::None;
+        for screen in 0..6 {
+            let at = memory.peek32(manager + 8 + screen * 4);
+            let Some(buckets) = queue(memory, at) else { continue };
+            for layout in buckets.into_iter().flatten() {
+                for (name, kind) in [("MenuItem", Page::Items), ("MenuMask", Page::Masks), ("UpWorldMapBG", Page::Map), ("MenuMapDungeon", Page::Map), ("UpCollect", Page::Gear)] {
+                    if layout_named(memory, layout, name) {
+                        page = kind;
+                    }
+                }
+            }
+        }
+        self.page_shown.store(page as u8, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// the menu went up the last frame, as the models draw b4 the UI

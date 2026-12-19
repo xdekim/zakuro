@@ -10,6 +10,7 @@ mod input;
 mod library;
 mod menus;
 mod mm3d_menus;
+mod mm3d_pages;
 mod microphone;
 mod present;
 mod pro_controller;
@@ -100,6 +101,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         menu_mode: false,
         menu_follower: touch_controls::MenuFollower::default(),
         menus_on_top: None,
+        mm3d_pages: None,
         scale: options.scale.unwrap_or(settings.scale).max(1),
         layout: settings.layout,
         orientation: settings.orientation,
@@ -156,7 +158,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         if let Some(game) = &mut app.game {
             let watch = app.gamepads.touch_controls().and_then(|touch| touch.auto_menu);
             let on_top = app.menus_on_top.clone();
-            run_headless(&mut game.system, frames, game.replay.as_mut(), watch, on_top);
+            run_headless(&mut game.system, frames, game.replay.as_mut(), watch, on_top, app.mm3d_pages.as_mut());
             if let Some(file) = app.options.state_save.clone() {
                 // written beside it first, so a state cut short never replaces a whole one
                 let partial = PathBuf::from(format!("{file}.new"));
@@ -351,6 +353,7 @@ fn run_headless(
     mut replay: Option<&mut zakuro_core::replay::Replay>,
     watch: Option<touch_controls::MenuWatch>,
     on_top: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    mut pages: Option<&mut mm3d_pages::Pages>,
 ) {
     let start = Instant::now();
     let mut outcome = FrameOutcome::Completed;
@@ -360,7 +363,11 @@ fn run_headless(
     let shots: Vec<u64> = std::env::var("ZAKURO_SHOTS").unwrap_or_default().split(',').filter_map(|frame| frame.trim().parse().ok()).collect();
     for frame in 0..frames {
         if let Some(replay) = replay.as_deref_mut() {
-            system.set_input(replay.input(frame));
+            let input = replay.input(frame);
+            system.set_input(match pages.as_deref_mut() {
+                Some(pages) => pages.input(input),
+                None => input,
+            });
         }
         let took = Instant::now();
         outcome = system.run_frame();
@@ -474,6 +481,8 @@ struct App {
     menu_follower: touch_controls::MenuFollower,
     /// set while the game draws its bottom screen's menu on the top one (see mm3d_menus), which needs no bottom screen
     menus_on_top: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Majora's Mask 3D's pause pages gone thru w/ L and R
+    mm3d_pages: Option<mm3d_pages::Pages>,
     audio: Option<audio::Audio>,
     /// the window's size, times the console's
     scale: u32,
@@ -765,6 +774,7 @@ impl App {
         self.menu_mode = false;
         self.menu_follower = touch_controls::MenuFollower::default();
         self.menus_on_top = None;
+        self.mm3d_pages = None;
         let started = self.start_game(path);
         // Majora's Mask 3D patched for its menus on the top screen gets the hooks the patch calls
         if let Some(game) = self.game.as_mut().filter(|_| started.is_ok()) {
@@ -776,6 +786,7 @@ impl App {
                 menus.move_up = on_top;
                 if on_top {
                     self.menus_on_top = Some(menus.shown.clone());
+                    self.mm3d_pages = Some(mm3d_pages::Pages::new(menus.page_shown.clone()));
                 }
                 game.system.guest_hooks = Some(Box::new(menus));
             }
@@ -1545,6 +1556,10 @@ impl App {
             // with --focus-pad, a window in front of the game keeps the controller
             None if self.options.focus_pad && !self.focused => self.keyboard.state(),
             None => self.gamepads.apply(self.keyboard.state()),
+        };
+        let input = match &mut self.mm3d_pages {
+            Some(pages) => pages.input(input),
+            None => input,
         };
         game.frame += 1;
         if let Some(recorder) = &mut game.recorder {
